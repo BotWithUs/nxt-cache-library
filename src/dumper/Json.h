@@ -70,6 +70,7 @@ inline json toJson(const VarbitType &t)
         {"msb", t.msb},
         {"lsb", t.lsb},
         {"op16", t.hasOp16},
+        {"op17", t.hasOp17},
     });
 }
 
@@ -342,7 +343,11 @@ inline json toJson(const SequenceType &t)
         {"replayMode", t.replayMode},
         {"tweened", t.tweened},
         {"newFramesId", t.newFramesId},
-        {"op27", t.op27},
+        // op27 keeps its -1 for "absent"; a signed 0xFF is also -1, so hasOp27 tells them apart.
+        {"op27", t.op27.value_or(-1)},
+        {"hasOp27", t.op27.has_value()},
+        {"op3", t.op3},
+        {"op17", t.hasOp17},
         {"params", intMapToJson(t.params)},
     });
 }
@@ -424,17 +429,23 @@ inline json toJson(const std::optional<WorldMapElementType::VarCondition> &condi
     };
 }
 
-inline json toJson(const std::optional<WorldMapElementType::VarSwitch> &varSwitch)
+// Opcode 252 has no default element id, so only 253 writes defaultElementId.
+inline json toJson(const std::optional<WorldMapElementType::VarSwitch> &varSwitch, bool hasDefault)
 {
     if (!varSwitch)
     {
         return nullptr;
     }
-    return {
+    json out = {
         {"varbitId", varSwitch->varbitId},
         {"varpId", varSwitch->varpId},
         {"elementIds", varSwitch->elementIds},
     };
+    if (hasDefault)
+    {
+        out["defaultElementId"] = varSwitch->defaultElementId;
+    }
+    return out;
 }
 
 inline json toJson(const WorldMapElementType &t)
@@ -462,7 +473,8 @@ inline json toJson(const WorldMapElementType &t)
         {"params", intMapToJson(t.params)},
         {"op250", toJson(t.op250)},
         {"op251", toJson(t.op251)},
-        {"op252", toJson(t.op252)},
+        {"op252", toJson(t.op252, false)},
+        {"op253", toJson(t.op253, true)},
     });
 }
 

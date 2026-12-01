@@ -16,6 +16,8 @@ class VarbitType
 {
 public:
     int id;
+    // Opcode 1's var id, a big smart as the client reads it: 2 bytes below 0x8000 (with
+    // 0x7FFF decoding to -1), else 4 bytes masked to 31 bits.
     int varId{};
     int domainType{};
     int msb{};
@@ -23,6 +25,8 @@ public:
     // Opcode 16, a payload-less flag. Its meaning is not established; on the 951 cache it
     // closes 186 records (ids 59651-61852), always right before the terminator.
     bool hasOp16{};
+    // Opcode 17, a payload-less flag the client reads; its meaning is not established.
+    bool hasOp17{};
 
     // The first opcode decode() did not recognise and stopped at, or -1.
     int unknownOpcode{-1};
@@ -290,9 +294,14 @@ public:
     int replayMode{};
     bool tweened{};
     int newFramesId{-1};
-    // Opcode 27: one unsigned byte, or -1 when absent. Its meaning is not established; on
-    // the 951 cache all 616 carriers hold 0xFE or 0xFF.
-    int op27{-1};
+    // Opcode 27: one signed byte, as the client reads it, or empty when absent. Its
+    // meaning is not established; on the 951 cache every carrier holds -2 or -1.
+    std::optional<int> op27;
+    // Opcode 3: a smart count, then that many smarts. The client reads and discards them,
+    // so they are kept under the opcode number only.
+    std::vector<int> op3;
+    // Opcode 17, a payload-less flag the client reads; its meaning is not established.
+    bool hasOp17{};
     std::map<int, std::variant<int, std::string>> params;
 
     // The first opcode decode() did not recognise and stopped at, or -1.
@@ -307,6 +316,8 @@ class QuestType
 {
 public:
     int id;
+    // Opcodes 1 and 2 are optional strings: a flag byte, then a string only when the flag
+    // is 0. A non-zero flag leaves the field empty and carries no string.
     std::string name;
     std::string listName;
     int parentQuestId{-1};
@@ -315,6 +326,7 @@ public:
     bool membersOnly{};
     int questPoints{};
     int questPointReq{};
+    // Opcode 17, a big smart: 0x7FFF decodes to -1, like the default.
     int questItemSprite{-1};
     int alternateStartLocation{};
     std::vector<int> startLocations;
@@ -413,15 +425,18 @@ public:
     std::optional<VarCondition> op251;
 
     // Opcode 252: a 24-bit varbit id, a 16-bit varp id, a count byte, then count + 1 u16
-    // world map element ids -- opcode 26 with a wider varbit id. Every 951 carrier has a
-    // count of 1, so any other count is treated as an unknown layout and stops the decode.
+    // world map element ids (0xFFFF decodes to -1) -- opcode 26 with a wider varbit id.
+    // Opcode 253 is the same with a u16 default element id after the varp id -- opcode 27
+    // with a wider varbit id. defaultElementId stays -1 for 252, which has none.
     struct VarSwitch
     {
         int varbitId{-1};
         int varpId{-1};
+        int defaultElementId{-1};
         std::vector<int> elementIds;
     };
     std::optional<VarSwitch> op252;
+    std::optional<VarSwitch> op253;
 
     // The first opcode decode() did not recognise and stopped at, or -1.
     int unknownOpcode{-1};
