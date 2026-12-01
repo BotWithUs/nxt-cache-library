@@ -98,7 +98,26 @@ void readQuestVarRequirements(RSBuffer &buffer, std::vector<QuestType::VarRequir
     }
 }
 
-// The 24-bit varbit id, 16-bit varp id pair that leads world map opcodes 250-252, with
+// Quest opcodes 1 and 2: a flag byte, then a string only when the flag is 0. A non-zero
+// flag means "no string" and is followed by nothing.
+std::string readOptionalString(RSBuffer &buffer)
+{
+    if (buffer.readUnsignedByte() != 0)
+    {
+        return {};
+    }
+    return buffer.readString();
+}
+
+// A u16 world map element id, with its all-ones "none" decoded to -1.
+int readWorldMapElementId(RSBuffer &buffer)
+{
+    constexpr int kNoElement = 0xFFFF;
+    const int elementId = buffer.readUnsignedShort();
+    return elementId == kNoElement ? -1 : elementId;
+}
+
+// The 24-bit varbit id, 16-bit varp id pair that leads world map opcodes 250-253, with
 // each all-ones "none" decoded to -1.
 std::pair<int, int> readWorldMapVarPair(RSBuffer &buffer)
 {
@@ -118,21 +137,20 @@ WorldMapElementType::VarCondition readWorldMapVarCondition(RSBuffer &buffer)
     return condition;
 }
 
-// Empty when the count byte is not the 1 every observed record carries: a wider list is
-// a layout the data has never shown, so the caller stops instead of guessing at it.
-std::optional<WorldMapElementType::VarSwitch> readWorldMapVarSwitch(RSBuffer &buffer)
+// World map opcodes 252 and 253: the var pair, for 253 a default element id, then a
+// count byte and count + 1 element ids. The client takes any count.
+WorldMapElementType::VarSwitch readWorldMapVarSwitch(RSBuffer &buffer, bool hasDefault)
 {
-    constexpr int kObservedCount = 1;
     WorldMapElementType::VarSwitch varSwitch;
     std::tie(varSwitch.varbitId, varSwitch.varpId) = readWorldMapVarPair(buffer);
-    const int count = buffer.readUnsignedByte();
-    if (count != kObservedCount)
+    if (hasDefault)
     {
-        return std::nullopt;
+        varSwitch.defaultElementId = readWorldMapElementId(buffer);
     }
+    const int count = buffer.readUnsignedByte();
     for (int i = 0; i <= count; i++)
     {
-        varSwitch.elementIds.push_back(buffer.readUnsignedShort());
+        varSwitch.elementIds.push_back(readWorldMapElementId(buffer));
     }
     return varSwitch;
 }
@@ -151,7 +169,7 @@ void VarbitType::decode(RSBuffer &buffer)
         if (opcode == 1)
         {
             domainType = buffer.readUnsignedByte();
-            varId = buffer.readUnsignedShort();
+            varId = buffer.readBigSmart();
         }
         else if (opcode == 2)
         {
@@ -161,6 +179,10 @@ void VarbitType::decode(RSBuffer &buffer)
         else if (opcode == 16)
         {
             hasOp16 = true;
+        }
+        else if (opcode == 17)
+        {
+            hasOp17 = true;
         }
         else
         {
@@ -1516,6 +1538,15 @@ void SequenceType::decode(RSBuffer &buffer)
         {
             loopOffset = buffer.readUnsignedShort();
         }
+        else if (opcode == 3)
+        {
+            const int count = buffer.readSmart();
+            op3.reserve(static_cast<size_t>(count));
+            for (int i = 0; i < count && !buffer.hasOverrun; i++)
+            {
+                op3.push_back(buffer.readSmart());
+            }
+        }
         else if (opcode == 5)
         {
             priority = buffer.readByte();
@@ -1580,6 +1611,10 @@ void SequenceType::decode(RSBuffer &buffer)
         else if (opcode == 16 || opcode == 18)
         {
         }
+        else if (opcode == 17)
+        {
+            hasOp17 = true;
+        }
         else if (opcode == 19 || opcode == 119)
         {
             (void) ((opcode == 19) ? buffer.readUnsignedByte() : buffer.readUnsignedShort());
@@ -1608,7 +1643,7 @@ void SequenceType::decode(RSBuffer &buffer)
         }
         else if (opcode == 27)
         {
-            op27 = buffer.readUnsignedByte();
+            op27 = static_cast<signed char>(buffer.readUnsignedByte());
         }
         else if (opcode == 249)
         {
@@ -1648,13 +1683,11 @@ void QuestType::decode(RSBuffer &buffer)
         }
         if (opcode == 1)
         {
-            buffer.skip(1);
-            name = buffer.readString();
+            name = readOptionalString(buffer);
         }
         else if (opcode == 2)
         {
-            buffer.skip(1);
-            listName = buffer.readString();
+            listName = readOptionalString(buffer);
         }
         else if (opcode == 3)
         {
@@ -1722,7 +1755,7 @@ void QuestType::decode(RSBuffer &buffer)
         }
         else if (opcode == 17)
         {
-            questItemSprite = buffer.readSmartInt();
+            questItemSprite = buffer.readBigSmart();
         }
         else if (opcode == 18)
         {
@@ -1885,11 +1918,11 @@ void WorldMapElementType::decode(RSBuffer &buffer)
 
         if (opcode == 1)
         {
-            spriteId = buffer.readSmartInt();
+            spriteId = buffer.readBigSmart();
         }
         else if (opcode == 2)
         {
-            spriteId2 = buffer.readSmartInt();
+            spriteId2 = buffer.readBigSmart();
         }
         else if (opcode == 3)
         {
@@ -1905,7 +1938,7 @@ void WorldMapElementType::decode(RSBuffer &buffer)
         }
         else if (opcode == 6)
         {
-            category = buffer.readSmart();
+            category = buffer.readUnsignedByte();
         }
         else if (opcode == 7)
         {
@@ -1955,7 +1988,7 @@ void WorldMapElementType::decode(RSBuffer &buffer)
         }
         else if (opcode == 18)
         {
-            buffer.readSmartInt();
+            buffer.readBigSmart();
         }
         else if (opcode == 19)
         {
@@ -1991,7 +2024,7 @@ void WorldMapElementType::decode(RSBuffer &buffer)
         }
         else if (opcode == 25)
         {
-            buffer.readSmartInt();
+            buffer.readBigSmart();
         }
         else if (opcode == 26 || opcode == 27)
         {
@@ -2028,14 +2061,9 @@ void WorldMapElementType::decode(RSBuffer &buffer)
         {
             (opcode == 250 ? op250 : op251) = readWorldMapVarCondition(buffer);
         }
-        else if (opcode == 252)
+        else if (opcode == 252 || opcode == 253)
         {
-            op252 = readWorldMapVarSwitch(buffer);
-            if (!op252)
-            {
-                unknownOpcode = opcode;
-                break;
-            }
+            (opcode == 252 ? op252 : op253) = readWorldMapVarSwitch(buffer, opcode == 253);
         }
         else if (opcode == 249)
         {

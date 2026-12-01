@@ -9,7 +9,8 @@
 //   nxtcache-config-decode-test [cache-dir]
 //
 // The synthetic records run first and need no cache: quest opcodes, an unknown opcode
-// for every decoder, and the opcodes pinned from the 951 cache.
+// for every decoder, the opcodes pinned from the 951 cache, and the opcode widths read
+// from the 951-4 client's own decoders.
 // cache-dir defaults to $NXTCACHE_TEST_CACHE, then C:\ProgramData\Jagex\RuneScape.
 // Exit codes: 0 all checks passed, 1 a check failed, 77 cache absent (SKIP).
 
@@ -27,7 +28,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace
@@ -282,6 +285,215 @@ void checkSyntheticUnknownOpcodes()
                                    [](const DbRowType &t) { return t.tableId == -1; });
 }
 
+// The tests below build against the decoder both before and after the 951-4 client fix,
+// so a field the fix added reads as "absent" on a type without it and its check fails
+// there instead of breaking the build.
+template<typename T>
+int valueOrAbsent(const T &value)
+{
+    if constexpr (std::is_same_v<T, int>)
+    {
+        return value;
+    }
+    else
+    {
+        return value.value_or(-1);
+    }
+}
+
+template<typename T>
+bool hasOp17(const T &type)
+{
+    if constexpr (requires { type.hasOp17; })
+    {
+        return type.hasOp17;
+    }
+    else
+    {
+        return false;
+    }
+}
+
+template<typename T>
+std::vector<int> seqOp3(const T &seq)
+{
+    if constexpr (requires { seq.op3; })
+    {
+        return seq.op3;
+    }
+    else
+    {
+        return {};
+    }
+}
+
+// The op253 switch as {varbit, varp, default, ids...}, or empty when there is none.
+template<typename T>
+std::vector<int> worldMapOp253(const T &element)
+{
+    if constexpr (requires { element.op253; })
+    {
+        if (!element.op253)
+        {
+            return {};
+        }
+        std::vector<int> out = {element.op253->varbitId, element.op253->varpId, element.op253->defaultElementId};
+        out.insert(out.end(), element.op253->elementIds.begin(), element.op253->elementIds.end());
+        return out;
+    }
+    else
+    {
+        return {};
+    }
+}
+
+std::string formatInts(const std::vector<int> &values)
+{
+    std::string out;
+    for (int v : values)
+    {
+        out += (out.empty() ? "" : ",") + std::to_string(v);
+    }
+    return "{" + out + "}";
+}
+
+template<typename T>
+bool isExact(const T &type, unsigned int position, const std::vector<unsigned char> &bytes)
+{
+    return type.unknownOpcode == -1 && position == bytes.size();
+}
+
+std::string endState(int unknownOpcode, unsigned int position, size_t size)
+{
+    return "unknown " + std::to_string(unknownOpcode) + ", position " + std::to_string(position) + "/" +
+           std::to_string(size);
+}
+
+// Quest opcodes 1/2 (optional string) and 17 (big smart), as the client's quest decoder reads them.
+void checkClientQuestWidths()
+{
+    unsigned int position = 0;
+    // 1 {flag 1: no string}; 9 {questPoints 5}; 0. A decoder that always reads a string
+    // takes 09 05 00 as the name and never sees opcode 9.
+    const std::vector<unsigned char> flaggedName = {0x01, 0x01, 0x09, 0x05, 0x00};
+    QuestType quest = decodeBytes(flaggedName, position);
+    check(isExact(quest, position, flaggedName) && quest.name.empty() && quest.questPoints == 5,
+          "quest opcode 1 with a non-zero flag carries no string (got name \"" + quest.name + "\", questPoints " +
+              std::to_string(quest.questPoints) + ", " + endState(quest.unknownOpcode, position, flaggedName.size()) +
+              ")");
+    // 2 {flag 1: no string}; 1 {flag 0, "N"}; 0.
+    const std::vector<unsigned char> flaggedList = {0x02, 0x01, 0x01, 0x00, 'N', 0x00, 0x00};
+    quest = decodeBytes(flaggedList, position);
+    check(isExact(quest, position, flaggedList) && quest.listName.empty() && quest.name == "N",
+          "quest opcode 2 with a non-zero flag carries no string (got listName \"" + quest.listName + "\", name \"" +
+              quest.name + "\")");
+    // 17 {0x7FFF}; 0.
+    const std::vector<unsigned char> noSprite = {0x11, 0x7F, 0xFF, 0x00};
+    quest = decodeBytes(noSprite, position);
+    check(isExact(quest, position, noSprite) && quest.questItemSprite == -1,
+          "quest opcode 17 big smart 0x7FFF is -1 (got " + std::to_string(quest.questItemSprite) + ")");
+    // 17 {4-byte form, bytes 80 01 11 70 -> 70000}; 0. The same value before and after the fix.
+    const std::vector<unsigned char> wideSprite = {0x11, 0x80, 0x01, 0x11, 0x70, 0x00};
+    quest = decodeBytes(wideSprite, position);
+    check(isExact(quest, position, wideSprite) && quest.questItemSprite == 70000,
+          "quest opcode 17 big smart 4-byte form (got " + std::to_string(quest.questItemSprite) + ")");
+}
+
+// Seq opcodes 3, 17 and 27, as the client's seq decoder reads them.
+void checkClientSeqWidths()
+{
+    unsigned int position = 0;
+    // 3 {count 2: 5, 0x8010 -> 16}; 2 {loopOffset 7}; 0.
+    const std::vector<unsigned char> op3 = {0x03, 0x02, 0x05, 0x80, 0x10, 0x02, 0x00, 0x07, 0x00};
+    SequenceType seq = decodeBytes<SequenceType>(op3, position);
+    check(isExact(seq, position, op3) && seqOp3(seq) == std::vector<int>{5, 16} && seq.loopOffset == 7,
+          "seq opcode 3 is a smart count of smarts (got op3 " + formatInts(seqOp3(seq)) + ", " +
+              endState(seq.unknownOpcode, position, op3.size()) + ")");
+    // 3 {two-byte count 0x8001 -> 1: 0x7F}; 0.
+    const std::vector<unsigned char> op3Wide = {0x03, 0x80, 0x01, 0x7F, 0x00};
+    seq = decodeBytes<SequenceType>(op3Wide, position);
+    check(isExact(seq, position, op3Wide) && seqOp3(seq) == std::vector<int>{127},
+          "seq opcode 3 with a two-byte count (got op3 " + formatInts(seqOp3(seq)) + ")");
+    // 17; 2 {loopOffset 7}; 0.
+    const std::vector<unsigned char> op17 = {0x11, 0x02, 0x00, 0x07, 0x00};
+    seq = decodeBytes<SequenceType>(op17, position);
+    check(isExact(seq, position, op17) && hasOp17(seq) && seq.loopOffset == 7,
+          "seq opcode 17 is a payload-less flag (got " + endState(seq.unknownOpcode, position, op17.size()) + ")");
+    // 27 {0x80 -> -128}; 0.
+    const std::vector<unsigned char> op27 = {0x1B, 0x80, 0x00};
+    seq = decodeBytes<SequenceType>(op27, position);
+    check(isExact(seq, position, op27) && valueOrAbsent(seq.op27) == -128,
+          "seq opcode 27 is signed (got " + std::to_string(valueOrAbsent(seq.op27)) + ")");
+}
+
+// Varbit opcodes 1 (big smart var id) and 17, as the client's varbit decoder reads them.
+void checkClientVarbitWidths()
+{
+    unsigned int position = 0;
+    // 1 {domain 0, var 4-byte form, bytes 80 01 00 00 -> 65536}; 2 {lsb 0, msb 4}; 0.
+    const std::vector<unsigned char> wideVar = {0x01, 0x00, 0x80, 0x01, 0x00, 0x00, 0x02, 0x00, 0x04, 0x00};
+    VarbitType varbit = decodeBytes<VarbitType>(wideVar, position);
+    check(isExact(varbit, position, wideVar) && varbit.varId == 65536 && varbit.msb == 4,
+          "varbit opcode 1 var id is a big smart, 4-byte form (got varId " + std::to_string(varbit.varId) + ", " +
+              endState(varbit.unknownOpcode, position, wideVar.size()) + ")");
+    // 1 {domain 0, var 0x7FFF -> -1}; 0.
+    const std::vector<unsigned char> noVar = {0x01, 0x00, 0x7F, 0xFF, 0x00};
+    varbit = decodeBytes<VarbitType>(noVar, position);
+    check(isExact(varbit, position, noVar) && varbit.varId == -1,
+          "varbit opcode 1 big smart 0x7FFF is -1 (got " + std::to_string(varbit.varId) + ")");
+    // 1 {domain 0, var 5}; 17; 0.
+    const std::vector<unsigned char> op17 = {0x01, 0x00, 0x00, 0x05, 0x11, 0x00};
+    varbit = decodeBytes<VarbitType>(op17, position);
+    check(isExact(varbit, position, op17) && hasOp17(varbit) && varbit.varId == 5,
+          "varbit opcode 17 is a payload-less flag (got " + endState(varbit.unknownOpcode, position, op17.size()) +
+              ")");
+}
+
+// World map element opcodes 1, 2, 6, 252 and 253, as the client's element decoder reads them.
+void checkClientWorldMapWidths()
+{
+    unsigned int position = 0;
+    // 6 {g1 0x85}; 19 {elementId 948}; 0. A smart read takes 85 13 as one value.
+    const std::vector<unsigned char> category = {0x06, 0x85, 0x13, 0x03, 0xB4, 0x00};
+    WorldMapElementType element = decodeBytes<WorldMapElementType>(category, position);
+    check(isExact(element, position, category) && element.category == 0x85 && element.elementId == 948,
+          "worldmap opcode 6 is one byte (got category " + std::to_string(element.category) + ", elementId " +
+              std::to_string(element.elementId) + ")");
+    // 1 {0x7FFF}; 2 {0x7FFF}; 0.
+    const std::vector<unsigned char> noSprites = {0x01, 0x7F, 0xFF, 0x02, 0x7F, 0xFF, 0x00};
+    element = decodeBytes<WorldMapElementType>(noSprites, position);
+    check(isExact(element, position, noSprites) && element.spriteId == -1 && element.spriteId2 == -1,
+          "worldmap opcodes 1/2 big smart 0x7FFF is -1 (got " + std::to_string(element.spriteId) + ", " +
+              std::to_string(element.spriteId2) + ")");
+    // 252 {varbit 22874, no varp, count 2, ids 1992 1993 none}; 19 {948}; 0.
+    const std::vector<unsigned char> wide252 = {
+        0xFC, 0x00, 0x59, 0x5A, 0xFF, 0xFF, 0x02, 0x07, 0xC8, 0x07, 0xC9, 0xFF, 0xFF, 0x13, 0x03, 0xB4, 0x00};
+    element = decodeBytes<WorldMapElementType>(wide252, position);
+    const std::vector<int> ids252 = element.op252 ? element.op252->elementIds : std::vector<int>{};
+    check(isExact(element, position, wide252) && ids252 == std::vector<int>{1992, 1993, -1} &&
+              element.elementId == 948,
+          "worldmap opcode 252 takes any count, 0xFFFF id is -1 (got " + formatInts(ids252) + ", " +
+              endState(element.unknownOpcode, position, wide252.size()) + ")");
+    // 253 {varbit 22874, no varp, default 7, count 1, ids 1992 1993}; 19 {948}; 0.
+    const std::vector<unsigned char> op253 = {
+        0xFD, 0x00, 0x59, 0x5A, 0xFF, 0xFF, 0x00, 0x07, 0x01, 0x07, 0xC8, 0x07, 0xC9, 0x13, 0x03, 0xB4, 0x00};
+    element = decodeBytes<WorldMapElementType>(op253, position);
+    check(isExact(element, position, op253) &&
+              worldMapOp253(element) == std::vector<int>{22874, -1, 7, 1992, 1993} && element.elementId == 948,
+          "worldmap opcode 253 is {g3 varbit, g2 varp, g2 default, g1 n, n + 1 ids} (got " +
+              formatInts(worldMapOp253(element)) + ", " + endState(element.unknownOpcode, position, op253.size()) +
+              ")");
+}
+
+void checkSyntheticClientWidths()
+{
+    std::printf("synthetic 951-4 client-width records\n");
+    checkClientQuestWidths();
+    checkClientSeqWidths();
+    checkClientVarbitWidths();
+    checkClientWorldMapWidths();
+}
+
 // The opcodes pinned from the 951 cache, in hand-built records, so their widths hold
 // without a cache: each record must be consumed exactly and decode the field after it.
 void checkSyntheticPinnedOpcodes()
@@ -305,8 +517,9 @@ void checkSyntheticPinnedOpcodes()
     // As seq 18025 without its leading opcode 24: 27 {0xFE}; 25 {0x0A97}; 26 {30}; 0.
     const std::vector<unsigned char> seqBytes = {0x1B, 0xFE, 0x19, 0x0A, 0x97, 0x1A, 0x00, 0x00, 0x00, 0x1E, 0x00};
     const SequenceType seq = decodeBytes<SequenceType>(seqBytes, position);
-    check(seq.unknownOpcode == -1 && position == seqBytes.size() && seq.op27 == 0xFE && seq.newFramesId == 0x0A97,
-          "seq opcode 27 carries one byte (got op27 " + std::to_string(seq.op27) + ")");
+    check(seq.unknownOpcode == -1 && position == seqBytes.size() && valueOrAbsent(seq.op27) == -2 &&
+              seq.newFramesId == 0x0A97,
+          "seq opcode 27 carries one signed byte (got op27 " + std::to_string(valueOrAbsent(seq.op27)) + ")");
 
     // 250 {varbit 3260, no varp, 246..246}; 251 {no varbit, varp 2205, 1..5};
     // 252 {varbit 22874, no varp, count 1, ids 1992 1993}; 19 {elementId 948}; 0.
@@ -330,14 +543,6 @@ void checkSyntheticPinnedOpcodes()
           "worldmap opcode 252 is {24-bit varbit, varp, count, count + 1 element ids}");
     check(element.varbitId == -1 && element.conditionMin == -1,
           "worldmap opcodes 250-252 leave the opcode 9/26 fields alone");
-
-    // 252 with a count of 2 is a layout no record has shown: it stops instead of guessing.
-    const std::vector<unsigned char> wideBytes = {
-        0xFC, 0x00, 0x59, 0x5A, 0xFF, 0xFF, 0x02, 0x07, 0xC8, 0x07, 0xC9, 0x07, 0xCA, 0x13, 0x03, 0xB4, 0x00};
-    const WorldMapElementType wide = decodeBytes<WorldMapElementType>(wideBytes, position);
-    check(wide.unknownOpcode == 252 && wide.elementId == -1 && !wide.op252,
-          "worldmap opcode 252 with an unobserved count stops loudly (got " + std::to_string(wide.unknownOpcode) +
-              ")");
 }
 
 // Hand-built records in the 951 layout, so the opcode widths are pinned without a cache.
@@ -446,7 +651,8 @@ void checkNamedPinnedRecords(RSCache &cache)
               element18.coordinates.size() == 4,
           "worldmap 18 carries 250 {3260, 246} and 251 {43337, 5} ahead of its 4-point polygon");
     const auto seq = decodeBytes<SequenceType>(readRecord(cache, "seq", 18025), position);
-    check(seq.op27 == 0xFE && seq.newFramesId == 0x0A97, "seq 18025 is op27 0xFE, newFramesId 2711");
+    check(valueOrAbsent(seq.op27) == -2 && seq.newFramesId == 0x0A97,
+          "seq 18025 is op27 -2 (byte 0xFE), newFramesId 2711");
     const auto varbit = decodeBytes<VarbitType>(readRecord(cache, "varbit", 59651), position);
     check(varbit.hasOp16 && varbit.varId == 0x3063 && varbit.msb == 4, "varbit 59651 is varp 12387 bits 0-4, op16");
     const auto inv = decodeBytes<InventoryType>(readRecord(cache, "inv", 90), position);
@@ -458,6 +664,7 @@ int main(int argc, char **argv)
     checkSyntheticQuests();
     checkSyntheticUnknownOpcodes();
     checkSyntheticPinnedOpcodes();
+    checkSyntheticClientWidths();
     const std::string path = cachePathFrom(argc, argv);
     const std::filesystem::path dir(path);
     const bool hasCache = std::filesystem::exists(dir / "js5-18.jcache") &&

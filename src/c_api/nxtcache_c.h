@@ -522,11 +522,18 @@ NXT_API nxt_result nxt_get_worldmap_elements(nxt_cache *cache,
  * every field after it. nxt_dump_all_json still emits such a record, with an
  * extra "unknownOpcode" key that is present only in that case.
  *
- * Opcodes pinned from the 951 cache, under new keys whose meaning is not
- * established: varbit "op16" and inv "op24" (bool flags), seq "op27" (one
- * unsigned byte, -1 when absent), worldmap "op250" / "op251" (null or
- * {"varbitId", "varpId", "min", "max"}) and "op252" (null or
- * {"varbitId", "varpId", "elementIds"}).
+ * Opcodes whose meaning is not established, under keys named for the opcode
+ * (widths as the 951-4 client reads them): varbit "op16" / "op17" and inv
+ * "op24" (bool flags), seq "op17" (bool flag), seq "op3" (the client discards
+ * it; an array of smarts), seq "op27" (one SIGNED byte, -1 when absent;
+ * "hasOp27" tells an absent op27 from a stored -1), worldmap "op250" /
+ * "op251" (null or {"varbitId", "varpId", "min", "max"}), "op252" (null or
+ * {"varbitId", "varpId", "elementIds"}) and "op253" (null or the same plus
+ * "defaultElementId"). Element ids of 0xFFFF in op252/op253 are -1.
+ *
+ * Big-smart fields decode 0x7FFF as -1, as the client does: varbit "varId",
+ * quest "questItemSprite", worldmap "spriteId" / "spriteId2". A quest
+ * "name" / "listName" whose flag byte is non-zero is empty.
  *
  * The quest's progressVarbits holds
  * opcodes 4 and 22 alike; varpRequirements / varbitRequirements are opcodes
