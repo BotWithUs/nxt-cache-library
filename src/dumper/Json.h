@@ -111,6 +111,7 @@ inline json toJson(const VarPlayerType &t)
         {"typeId", t.typeId},
         {"flagOp7", t.flagOp7},
         {"flagOp8", t.flagOp8},
+        {"flagOp9", t.flagOp9},
     };
     if (const ScriptVarType *svt = t.scriptVarType())
     {
