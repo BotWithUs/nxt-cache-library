@@ -27,9 +27,9 @@ struct VarpDefault
 // VarPlayerType: one player-domain var ("varp") definition. JS5 index 2
 // (config), group 60 (VAR_PLAYER), one file per varp id.
 //
-// Decoded exactly as rs2client does (build 951-4, VarType__DecodeOpcode at
-// RVA 0xD27840; the same decoder was at RVA 0x3F6F30 in build 950-1). The
-// client knows opcodes 3, 4, 5, 7, 8, 9 and 110 and nothing else. The field
+// Decoded exactly as the RS3 client's varp decoder does (verified against
+// build 951-4). The client knows opcodes 3, 4, 5, 7, 8, 9 and 110 and nothing
+// else. The field
 // comments name the client VarType offset each opcode writes, because only
 // opcode 3 has an established meaning; the rest are carried raw.
 //
