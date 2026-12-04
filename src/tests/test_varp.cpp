@@ -1,6 +1,8 @@
 // Ground-truth tests for the varp (VarPlayerType) C ABI, run against a real
-// cache. Exercises only the public C surface, the same one Panama and
-// GetProcAddress consumers bind.
+// cache. The cache checks exercise only the public C surface, the same one
+// Panama and GetProcAddress consumers bind. The synthetic records run first,
+// need no cache, and call VarPlayerType::decodeStrict directly so that each
+// opcode the 951-4 client knows is pinned byte for byte.
 //
 //   nxtcache-varp-test [cache-dir]
 //
@@ -14,6 +16,7 @@
 // the beta is unreachable.
 
 #include "c_api/nxtcache_c.h"
+#include "config_types/VarPlayerType.h"
 
 #include <nlohmann/json.hpp>
 
@@ -143,6 +146,70 @@ void testKnownVarps(nxt_cache *cache)
     check(rc == NXT_OK && json != nullptr && std::string(json).find("\"typeId\":0") != std::string::npos,
           "nxt_get_json(\"varp\", 2492) carries typeId 0");
     nxt_free(json);
+}
+
+// The record of varp 13747 in the 951 cache, the only varp that carries
+// opcode 9: 3 {110}; 4 {1}; 9; 110 {0}; 0.
+const std::vector<uint8_t> kVarp13747 = {0x03, 0x6E, 0x04, 0x01, 0x09, 0x6E, 0x00, 0x00, 0x00};
+
+bool decodeRecord(const std::vector<uint8_t> &bytes, VarPlayerType &outType)
+{
+    outType = VarPlayerType{};
+    outType.id = 1;
+    return outType.decodeStrict(bytes.data(), bytes.size());
+}
+
+// Opcode 9 is a payload-less flag in the 951-4 client decoder (it sets
+// VarType+0x52); every other unknown opcode is still rejected.
+void testSyntheticRecords()
+{
+    std::printf("Synthetic records (no cache)\n");
+    VarPlayerType t{};
+    const bool isOp9Only = decodeRecord({0x09, 0x00}, t);
+    check(isOp9Only && t.flagOp9 && t.typeId == -1 && !t.flagOp8 && t.flagOp7,
+          "{9, 0} decodes: opcode 9 is a payload-less flag, flagOp9 true");
+
+    const bool isOp9AfterType = decodeRecord({0x03, 0x00, 0x09, 0x00}, t);
+    check(isOp9AfterType && t.flagOp9 && t.typeId == 0, "{3 0, 9, 0} decodes with typeId 0 and flagOp9");
+
+    const bool isNoOp9 = decodeRecord({0x03, 0x00, 0x08, 0x00}, t);
+    check(isNoOp9 && !t.flagOp9 && t.flagOp8, "{3 0, 8, 0} decodes with flagOp9 false");
+
+    const bool is13747 = decodeRecord(kVarp13747, t);
+    check(is13747 && t.typeId == 110 && t.hasOp4 && t.op4 == 1 && t.flagOp9 && t.hasOp110 && t.op110 == 0 &&
+              !t.hasOp5 && t.flagOp7 && !t.flagOp8,
+          "varp 13747 bytes: typeId 110, op4 1, flagOp9, op110 0");
+
+    const bool isOp9Trailing = decodeRecord({0x09, 0x00, 0x00}, t);
+    check(!isOp9Trailing, "{9, 0, 0} rejected: opcode 9 takes no payload, so the last byte trails");
+
+    const bool isUnknown = decodeRecord({0x06, 0x00}, t);
+    check(!isUnknown && t.id == 1 && !t.flagOp9, "{6, 0} still rejected: opcode 6 is not a client opcode");
+}
+
+// The live varp 13747 through the C ABI (op9 is not in nxt_varp_info; JSON only).
+void testVarp13747(nxt_cache *cache)
+{
+    std::printf("Varp 13747 (the only opcode 9 record)\n");
+    nxt_varp_info v{};
+    const nxt_result rc = info(cache, 13747, v);
+    check(rc == NXT_OK, "varp 13747 info rc=" + std::to_string(rc) +
+                            (rc == NXT_OK ? std::string() : std::string(" ") + nxt_last_error()));
+    if (rc == NXT_OK)
+    {
+        check(v.type_id == kTypeLong && v.base_type == NXT_VAR_BASE_LONG && v.has_op4 == 1 && v.op4 == 1 &&
+                  v.op110 == 0 && v.has_op5 == 0 && v.op7_absent == 1 && v.op8_present == 0,
+              "varp 13747: type_id 110 (LONG), op4 1, op110 0");
+    }
+    char *json = nullptr;
+    size_t len = 0;
+    const nxt_result jrc = nxt_get_json(cache, "varp", 13747, &json, &len);
+    const nlohmann::json doc = jrc == NXT_OK && json != nullptr ? nlohmann::json::parse(json, nullptr, false)
+                                                                : nlohmann::json();
+    nxt_free(json);
+    check(doc.is_object() && doc.value("flagOp9", false) && doc.value("typeId", -1) == kTypeLong &&
+              doc.value("op4", -1) == 1 && doc.value("op110", -1) == 0,
+          "nxt_get_json(\"varp\", 13747): flagOp9 true, typeId 110, op4 1, op110 0");
 }
 
 struct Sweep
@@ -406,12 +473,14 @@ void testGamevals(const Sweep &s)
 
 int main(int argc, char **argv)
 {
+    testSyntheticRecords();
     const std::string path = cachePathFrom(argc, argv);
     if (!std::filesystem::exists(std::filesystem::path(path) / "js5-2.jcache"))
     {
         std::printf("SKIP: no cache at %s (js5-2.jcache absent). Pass a cache dir or set "
-                    "NXTCACHE_TEST_CACHE. Nothing was tested.\n", path.c_str());
-        return kExitSkip;
+                    "NXTCACHE_TEST_CACHE. Only the synthetic records were tested (%d failure(s)).\n",
+                    path.c_str(), failures);
+        return failures == 0 ? kExitSkip : 1;
     }
     nxt_cache *cache = nxt_cache_open_local(path.c_str());
     if (cache == nullptr)
@@ -422,6 +491,7 @@ int main(int argc, char **argv)
     std::printf("cache: %s\n", path.c_str());
     testAbiGuards(cache);
     testKnownVarps(cache);
+    testVarp13747(cache);
     const Sweep sweep = testSweep(cache);
     testAbsent(cache, sweep);
     testIoIsNotNotFound();

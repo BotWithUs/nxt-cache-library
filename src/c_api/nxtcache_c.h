@@ -781,6 +781,9 @@ NXT_API nxt_result nxt_list_type_ids(nxt_cache *cache, const char *type_name,
  * Type semantics: opcode 3 carries a ScriptVarType ID (INT = 0, BOOLEAN = 1,
  * STRING = 36, ...), not a legacy type char. The raw op4 / op5 / op110 / op8
  * fields are exactly what the client stores. Their meaning is not established.
+ *
+ * Opcode 9 (a payload-less flag, client VarType+0x52 in 951-4) has no field
+ * here; it is exposed only through nxt_get_json("varp", ...) as "flagOp9".
  */
 typedef struct nxt_varp_info
 {

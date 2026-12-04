@@ -27,10 +27,11 @@ struct VarpDefault
 // VarPlayerType: one player-domain var ("varp") definition. JS5 index 2
 // (config), group 60 (VAR_PLAYER), one file per varp id.
 //
-// Decoded exactly as rs2client does (build 950-1, VarType__DecodeOpcode at
-// RVA 0x3F6F30). The field comments name the client VarType offset each opcode
-// writes, because only opcode 3 has an established meaning; the rest are
-// carried raw.
+// Decoded exactly as the RS3 client's varp decoder does (verified against
+// build 951-4). The client knows opcodes 3, 4, 5, 7, 8, 9 and 110 and nothing
+// else. The field
+// comments name the client VarType offset each opcode writes, because only
+// opcode 3 has an established meaning; the rest are carried raw.
 //
 //   op 3   g1  ScriptVarType id (a type ID, not a type char). The client looks it
 //              up in its id-keyed ScriptVarType table and stores null if the id is
@@ -39,6 +40,9 @@ struct VarpDefault
 //   op 5   g1  raw, meaning not established                    -> VarType+0x49
 //   op 7   --  clears a flag the loader initialises to 1       -> VarType+0x50
 //   op 8   --  sets a flag the loader initialises to 0         -> VarType+0x51
+//   op 9   --  sets a flag the loader initialises to 0         -> VarType+0x52
+//              (the client hands it to its varp-change listener; meaning not
+//              established)
 //   op 110 g2  raw big-endian u16, meaning not established     -> VarType+0x4C
 //   op 0       terminator
 class VarPlayerType
@@ -54,6 +58,7 @@ public:
     uint16_t op110{0};
     bool flagOp7{true};        // VarType+0x50: true unless op 7 is present
     bool flagOp8{false};       // VarType+0x51: true iff op 8 is present
+    bool flagOp9{false};       // VarType+0x52: true iff op 9 is present
 
     // Strict decode over exactly [data, data + size). Returns false on an
     // unknown opcode, a truncated operand, a missing terminator, or trailing

@@ -65,6 +65,10 @@ bool VarPlayerType::decodeStrict(const uint8_t *data, size_t size)
         {
             parsed.flagOp8 = true;
         }
+        else if (opcode == 9)
+        {
+            parsed.flagOp9 = true;
+        }
         else
         {
             return false;
