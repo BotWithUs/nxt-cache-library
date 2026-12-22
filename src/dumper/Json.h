@@ -145,28 +145,86 @@ inline json toJson(const VarPlayerType &t)
     return j;
 }
 
+// A custom bounding box as {"min": [x, y, z], "max": [x, y, z]}, or null when absent.
+inline json toJson(const std::optional<NpcType::Bounds> &bounds)
+{
+    if (!bounds)
+    {
+        return nullptr;
+    }
+    return {
+        {"min", bounds->min},
+        {"max", bounds->max},
+    };
+}
+
+// The names these fields had before their meaning was known. Kept as aliases because hosts
+// read them; new code should use the current key.
+inline void addDeprecatedNpcKeys(json &doc)
+{
+    constexpr std::pair<const char *, const char *> kAliases[] = {
+        {"drawMapDot", "isOnMiniMap"},
+        {"rotation", "turnSpeed"},
+        {"isVisible", "isActive"},
+        {"isClickable", "walkSmoothing"},
+        {"walkAnimationId", "backgroundSoundReady"},
+        {"rotate180Animation", "backgroundSoundCrawl"},
+        {"rotate90RightAnimation", "backgroundSoundWalk"},
+        {"rotate90LeftAnimation", "backgroundSoundRun"},
+    };
+    for (const auto &[oldKey, key] : kAliases)
+    {
+        // Copied out first: inserting a key must not alias the element being read.
+        json value = doc.at(key);
+        doc[oldKey] = std::move(value);
+    }
+}
+
 inline json toJson(const NpcType &t)
 {
-    return withUnknownOpcode(t, {
+    json doc = {
         {"id", t.id},
         {"name", t.name},
         {"options", t.options},
         {"quests", t.quests},
         {"transforms", t.transforms},
         {"params", intMapToJson(t.params)},
-        {"drawMapDot", t.drawMapDot},
         {"combatLevel", t.combatLevel},
         {"varbitId", t.varbitId},
         {"varpId", t.varpId},
-        {"walkAnimationId", t.walkAnimationId},
-        {"rotation", t.rotation},
-        {"isVisible", t.isVisible},
-        {"isClickable", t.isClickable},
         {"animateIdle", t.animateIdle},
-        {"rotate180Animation", t.rotate180Animation},
-        {"rotate90RightAnimation", t.rotate90RightAnimation},
-        {"rotate90LeftAnimation", t.rotate90LeftAnimation},
-    });
+        {"isOnMiniMap", t.isOnMiniMap},
+        {"isActive", t.isActive},
+        {"walkSmoothing", t.walkSmoothing},
+        {"isAlwaysOnTop", t.isAlwaysOnTop},
+        {"isAlwaysOnBottom", t.isAlwaysOnBottom},
+        {"isFamiliar", t.isFamiliar},
+        {"attackOpHasPriority", t.attackOpHasPriority},
+        {"castsShadows", t.castsShadows},
+        {"gridSize", t.gridSize},
+        {"wanderRange", t.wanderRange},
+        {"maxRange", t.maxRange},
+        {"turnSpeed", t.turnSpeed},
+        {"resizeX", t.resizeX},
+        {"resizeY", t.resizeY},
+        {"resizeZ", t.resizeZ},
+        {"overlayHeight", t.overlayHeight},
+        {"basId", t.basId},
+        {"mapElementId", t.mapElementId},
+        {"roughBounding", t.roughBounding},
+        {"priorityOffset", t.priorityOffset},
+        {"cursors", t.cursors},
+        {"backgroundSoundReady", t.backgroundSoundReady},
+        {"backgroundSoundCrawl", t.backgroundSoundCrawl},
+        {"backgroundSoundWalk", t.backgroundSoundWalk},
+        {"backgroundSoundRun", t.backgroundSoundRun},
+        {"backgroundSoundRange", t.backgroundSoundRange},
+        {"backgroundSoundDropoffRange", t.backgroundSoundDropoffRange},
+        {"backgroundSoundVolume", t.backgroundSoundVolume},
+        {"customBounding", toJson(t.customBounding)},
+    };
+    addDeprecatedNpcKeys(doc);
+    return withUnknownOpcode(t, std::move(doc));
 }
 
 inline json toJson(const LocationType &t)

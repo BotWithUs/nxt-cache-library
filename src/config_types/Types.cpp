@@ -196,12 +196,17 @@ void VarbitType::decode(RSBuffer &buffer)
 
 void NpcType::decode(RSBuffer &buffer)
 {
+    std::optional<int> rawMaxRange;
     while (buffer.remaining() > 0)
     {
         unsigned char opcode = buffer.readUnsignedByte();
         if (opcode == 0)
         {
             break;
+        }
+        if (decodeFlag(opcode) || decodeStaticField(buffer, opcode))
+        {
+            continue;
         }
 
         if (opcode == 1)
@@ -216,21 +221,13 @@ void NpcType::decode(RSBuffer &buffer)
         {
             name = buffer.readString();
         }
-        else if (opcode == 3)
+        else if (opcode == 27)
         {
-            buffer.skip(1);
-        }
-        else if (opcode == 26 || opcode == 27)
-        {
-            buffer.skip(2);
+            rawMaxRange = buffer.readUnsignedShort();
         }
         else if (opcode >= 30 && opcode <= 34)
         {
             options[opcode - 30] = buffer.readString();
-        }
-        else if (opcode == 12)
-        {
-            buffer.skip(1);
         }
         else if (opcode == 39)
         {
@@ -272,21 +269,9 @@ void NpcType::decode(RSBuffer &buffer)
                 buffer.readSmartInt();
             }
         }
-        else if (opcode == 93)
-        {
-            drawMapDot = false;
-        }
         else if (opcode == 95)
         {
             combatLevel = buffer.readUnsignedShort();
-        }
-        else if (opcode == 97 || opcode == 98)
-        {
-            buffer.skip(2);
-        }
-        else if (opcode == 99)
-        {
-            buffer.skip(0);
         }
         else if (opcode == 100 || opcode == 101)
         {
@@ -309,21 +294,9 @@ void NpcType::decode(RSBuffer &buffer)
                 }
             }
         }
-        else if (opcode == 103)
-        {
-            rotation = buffer.readUnsignedShort();
-        }
         else if (opcode == 106 || opcode == 118 || opcode == 187 || opcode == 188)
         {
             decodeTransforms(buffer, opcode);
-        }
-        else if (opcode == 107)
-        {
-            isVisible = false;
-        }
-        else if (opcode == 109)
-        {
-            isClickable = false;
         }
         else if (opcode == 111)
         {
@@ -349,53 +322,17 @@ void NpcType::decode(RSBuffer &buffer)
                 buffer.skip(4);
             }
         }
-        else if (opcode == 123)
-        {
-            buffer.skip(2);
-        }
         else if (opcode == 125)
         {
             buffer.skip(1);
-        }
-        else if (opcode == 127)
-        {
-            buffer.skip(2);
         }
         else if (opcode == 128)
         {
             buffer.skip(1);
         }
-        else if (opcode == 134)
-        {
-            walkAnimationId = buffer.readUnsignedShort();
-            rotate180Animation = buffer.readUnsignedShort();
-            rotate90RightAnimation = buffer.readUnsignedShort();
-            rotate90LeftAnimation = buffer.readUnsignedShort();
-            buffer.skip(1);
-        }
-        else if (opcode == 135 || opcode == 136)
-        {
-            buffer.skip(3);
-        }
-        else if (opcode == 137)
-        {
-            buffer.skip(2);
-        }
         else if (opcode == 138 || opcode == 139)
         {
             buffer.readSmartInt();
-        }
-        else if (opcode == 140)
-        {
-            buffer.skip(1);
-        }
-        else if (opcode == 141 || opcode == 143)
-        {
-            buffer.skip(0);
-        }
-        else if (opcode == 142)
-        {
-            buffer.skip(2);
         }
         else if (opcode >= 150 && opcode <= 154)
         {
@@ -404,10 +341,6 @@ void NpcType::decode(RSBuffer &buffer)
         else if (opcode == 155)
         {
             buffer.skip(4);
-        }
-        else if (opcode == 158 || opcode == 159)
-        {
-            buffer.skip(0);
         }
         else if (opcode == 160)
         {
@@ -422,15 +355,11 @@ void NpcType::decode(RSBuffer &buffer)
         {
             buffer.skip(0);
         }
-        else if (opcode == 163)
-        {
-            buffer.skip(1);
-        }
         else if (opcode == 164)
         {
             buffer.skip(4);
         }
-        else if (opcode == 165 || opcode == 168)
+        else if (opcode == 165)
         {
             buffer.skip(1);
         }
@@ -438,22 +367,9 @@ void NpcType::decode(RSBuffer &buffer)
         {
             buffer.skip(0);
         }
-        else if (opcode >= 170 && opcode <= 175)
-        {
-            buffer.skip(2);
-        }
-        else if (opcode == 178 || opcode == 182 || opcode == 183)
+        else if (opcode == 182 || opcode == 183)
         {
             buffer.skip(0);
-        }
-        else if (opcode == 179)
-        {
-            buffer.readSmart();
-            buffer.readSmart();
-            buffer.readSmart();
-            buffer.readSmart();
-            buffer.readSmart();
-            buffer.readSmart();
         }
         else if (opcode == 180)
         {
@@ -474,10 +390,6 @@ void NpcType::decode(RSBuffer &buffer)
         else if (opcode == 186 || opcode == 189)
         {
             skipOverrideBlock(buffer, opcode == 189);
-        }
-        else if (opcode == 253)
-        {
-            buffer.skip(1);
         }
         else if (opcode == 249)
         {
@@ -504,6 +416,131 @@ void NpcType::decode(RSBuffer &buffer)
             break;
         }
     }
+    // Every way out of the loop ends here, so a record that stops early still has a
+    // consistent range.
+    maxRange = std::max(rawMaxRange.value_or(wanderRange + 2), wanderRange);
+}
+
+bool NpcType::decodeFlag(unsigned char opcode)
+{
+    switch (opcode)
+    {
+        case 93:
+            isOnMiniMap = false;
+            return true;
+        case 99:
+            isAlwaysOnTop = true;
+            return true;
+        case 107:
+            isActive = false;
+            return true;
+        case 109:
+            walkSmoothing = false;
+            return true;
+        case 141:
+            isFamiliar = true;
+            return true;
+        case 143:
+            isAlwaysOnBottom = true;
+            return true;
+        case 158:
+            attackOpHasPriority = true;
+            return true;
+        case 159:
+            attackOpHasPriority = false;
+            return true;
+        case 178:
+            castsShadows = false;
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool NpcType::decodeStaticField(RSBuffer &buffer, unsigned char opcode)
+{
+    switch (opcode)
+    {
+        case 12:
+            gridSize = buffer.readUnsignedByte();
+            return true;
+        case 26:
+            wanderRange = buffer.readUnsignedShort();
+            return true;
+        case 97:
+            resizeX = buffer.readUnsignedShort();
+            resizeZ = resizeX;
+            return true;
+        case 98:
+            resizeY = buffer.readUnsignedShort();
+            return true;
+        case 103:
+            turnSpeed = buffer.readUnsignedShort();
+            return true;
+        case 123:
+            overlayHeight = buffer.readUnsignedShort();
+            return true;
+        case 127:
+            basId = buffer.readUnsignedShort();
+            return true;
+        case 134:
+            decodeBackgroundSounds(buffer);
+            return true;
+        case 137:
+            // Writes the same slot as opcode 171; whichever comes last wins.
+            cursors[1] = buffer.readUnsignedShort();
+            return true;
+        case 140:
+            backgroundSoundVolume = buffer.readUnsignedByte();
+            return true;
+        case 142:
+            mapElementId = buffer.readUnsignedShort();
+            return true;
+        case 163:
+            roughBounding = buffer.readUnsignedByte();
+            return true;
+        case 168:
+            backgroundSoundDropoffRange = buffer.readUnsignedByte();
+            return true;
+        case 170:
+        case 171:
+        case 172:
+        case 173:
+        case 174:
+        case 175:
+            cursors[opcode - 170] = buffer.readUnsignedShort();
+            return true;
+        case 179:
+            decodeCustomBounding(buffer);
+            return true;
+        case 253:
+            priorityOffset = static_cast<int8_t>(buffer.readUnsignedByte());
+            return true;
+        default:
+            return false;
+    }
+}
+
+void NpcType::decodeBackgroundSounds(RSBuffer &buffer)
+{
+    for (int *soundId : {&backgroundSoundReady, &backgroundSoundCrawl, &backgroundSoundWalk, &backgroundSoundRun})
+    {
+        const int raw = buffer.readUnsignedShort();
+        *soundId = raw == kNone16 ? -1 : raw;
+    }
+    backgroundSoundRange = buffer.readUnsignedByte();
+}
+
+void NpcType::decodeCustomBounding(RSBuffer &buffer)
+{
+    std::array<int, 6> raw{};
+    for (int &value : raw)
+    {
+        value = buffer.readSignedSmart();
+    }
+    // The record's Y axis points the other way, so negating it also swaps which of the
+    // two Y values is the lower corner.
+    customBounding = Bounds{{raw[0], -raw[4], raw[2]}, {raw[3], -raw[1], raw[5]}};
 }
 
 void NpcType::decodeTransforms(RSBuffer &buffer, unsigned char opcode)

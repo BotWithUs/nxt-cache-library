@@ -190,6 +190,15 @@ public:
         return readUnsignedShort() - 32768;
     }
 
+    // The same 1-or-2 byte encoding as readSmart(), biased to hold signed values: -64..63
+    // in one byte, -16384..16383 in two.
+    int readSignedSmart()
+    {
+        if (!canRead(1)) { hasOverrun = true; return 0; }
+        const bool isOneByte = (buffer[readPosition] & 0xFF) < 128;
+        return readSmart() - (isOneByte ? 0x40 : 0x4000);
+    }
+
     int readInt()
     {
         if (!canRead(4)) { readPosition = writePosition; hasOverrun = true; return 0; }
