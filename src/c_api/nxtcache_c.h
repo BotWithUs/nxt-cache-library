@@ -538,6 +538,32 @@ NXT_API nxt_result nxt_get_worldmap_elements(nxt_cache *cache,
  * The quest's progressVarbits holds
  * opcodes 4 and 22 alike; varpRequirements / varbitRequirements are opcodes
  * 18 / 19 as [{"varp"|"varbit": id, "min", "max", "description"}].
+ *
+ * npc static fields. A key is always present; when the record lacks the field it holds the
+ * client's own default, given here. -1 means none.
+ *   bool:  isOnMiniMap true, isActive true, walkSmoothing true, attackOpHasPriority true,
+ *          castsShadows true, isAlwaysOnTop false, isAlwaysOnBottom false,
+ *          isFamiliar false
+ *   int:   gridSize 1; wanderRange 5; maxRange, never below wanderRange, and
+ *          wanderRange + 2 when the record does not set it (so 7);
+ *          turnSpeed 32 (0 is a real value); resizeX / resizeY / resizeZ 128, where 128 is
+ *          a scale of 1.0; priorityOffset 0, SIGNED (-128..127); overlayHeight -1;
+ *          basId -1; mapElementId -1 (a worldmap element id); roughBounding -1, an integer
+ *          and not a flag (0 differs from absent)
+ *   sound: backgroundSoundReady / Crawl / Walk / Run -1; backgroundSoundRange 0;
+ *          backgroundSoundDropoffRange 0; backgroundSoundVolume 255 (0..255)
+ *   cursors: six cursor ids, -1 for none. Entries 0..4 match "options" by index; entry 5
+ *          is the option the client adds itself (Examine), which "options" does not hold.
+ *   customBounding: null, or {"min": [x, y, z], "max": [x, y, z]} in integers.
+ *
+ * Deprecated npc keys, each always equal to the key it is an alias of. Seven were
+ * misnamed; drawMapDot only had a wrong default. Read the new key instead:
+ *   drawMapDot = isOnMiniMap, rotation = turnSpeed, isVisible = isActive,
+ *   isClickable = walkSmoothing, walkAnimationId = backgroundSoundReady,
+ *   rotate180Animation = backgroundSoundCrawl,
+ *   rotate90RightAnimation = backgroundSoundWalk,
+ *   rotate90LeftAnimation = backgroundSoundRun.
+ * The meaning of npc "animateIdle" is not established.
  */
 
 NXT_API nxt_result nxt_get_npc_json     (nxt_cache *, int id, char **out_json, size_t *out_len);

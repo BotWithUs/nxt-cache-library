@@ -45,18 +45,57 @@ public:
     std::vector<int> quests;
     std::vector<int> transforms;
     std::map<int, std::variant<int, std::string>> params;
-    bool drawMapDot{};
     int combatLevel{};
     int varbitId{-1};
     int varpId{-1};
-    int walkAnimationId{};
-    int rotation{};
-    bool isVisible = true;
-    bool isClickable = true;
+    // Opcode 111, a payload-less flag. Its meaning is not established; the name is a guess
+    // kept for compatibility.
     bool animateIdle = true;
-    int rotate180Animation{};
-    int rotate90RightAnimation{};
-    int rotate90LeftAnimation{};
+
+    // Every default below is the value the client uses when the opcode is absent; -1 is
+    // "none" unless noted.
+    bool isOnMiniMap = true;
+    bool isActive = true;
+    bool walkSmoothing = true;
+    bool isAlwaysOnTop{};
+    bool isAlwaysOnBottom{};
+    bool isFamiliar{};
+    bool attackOpHasPriority = true;
+    bool castsShadows = true;
+    int gridSize{1};
+    // maxRange is never below wanderRange, and is wanderRange + 2 when the record does not
+    // carry it.
+    int wanderRange{5};
+    int maxRange{7};
+    int turnSpeed{32};
+    // 128 is a scale of 1.0.
+    int resizeX{128};
+    int resizeY{128};
+    int resizeZ{128};
+    int overlayHeight{-1};
+    int basId{-1};
+    int mapElementId{-1};
+    // An integer, not a flag: 0 and -1 (absent) are different values.
+    int roughBounding{-1};
+    // Signed; 0 when absent.
+    int priorityOffset{};
+    // Index-aligned with options; the sixth belongs to the client's own Examine option.
+    int cursors[6]{-1, -1, -1, -1, -1, -1};
+    int backgroundSoundReady{-1};
+    int backgroundSoundCrawl{-1};
+    int backgroundSoundWalk{-1};
+    int backgroundSoundRun{-1};
+    int backgroundSoundRange{};
+    int backgroundSoundDropoffRange{};
+    int backgroundSoundVolume{255};
+    // An axis-aligned box as {x, y, z} corners.
+    struct Bounds
+    {
+        std::array<int, 3> min{};
+        std::array<int, 3> max{};
+    };
+    std::optional<Bounds> customBounding;
+
     // The first opcode decode() did not recognise and stopped at, or -1.
     int unknownOpcode{-1};
 
@@ -68,6 +107,12 @@ private:
     static constexpr int kNone16 = 0xFFFF;
     static constexpr int kNone24 = 0xFFFFFF;
 
+    // Each returns false, reading nothing, when the opcode is not one of its own.
+    bool decodeFlag(unsigned char opcode);
+    bool decodeStaticField(RSBuffer &buffer, unsigned char opcode);
+
+    void decodeBackgroundSounds(RSBuffer &buffer);
+    void decodeCustomBounding(RSBuffer &buffer);
     void decodeTransforms(RSBuffer &buffer, unsigned char opcode);
 };
 

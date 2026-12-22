@@ -750,3 +750,40 @@ if(NXTCACHE_BUILD_TESTS) # build-tests
 	set_tests_properties(stylesheet PROPERTIES SKIP_RETURN_CODE 77)
 
 endif()
+# Target: nxtcache-npc-fields-test
+if(NXTCACHE_BUILD_TESTS) # build-tests
+	set(nxtcache-npc-fields-test_SOURCES
+		cmake.toml
+		"src/tests/test_npc_fields.cpp"
+	)
+
+	add_executable(nxtcache-npc-fields-test)
+
+	target_sources(nxtcache-npc-fields-test PRIVATE ${nxtcache-npc-fields-test_SOURCES})
+	source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${nxtcache-npc-fields-test_SOURCES})
+
+	target_compile_features(nxtcache-npc-fields-test PRIVATE
+		cxx_std_20
+	)
+
+	target_include_directories(nxtcache-npc-fields-test PRIVATE
+		src
+	)
+
+	target_link_libraries(nxtcache-npc-fields-test PRIVATE
+		NXTCache
+		nlohmann_json::nlohmann_json
+	)
+
+	get_directory_property(CMKR_VS_STARTUP_PROJECT DIRECTORY ${PROJECT_SOURCE_DIR} DEFINITION VS_STARTUP_PROJECT)
+	if(NOT CMKR_VS_STARTUP_PROJECT)
+		set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT nxtcache-npc-fields-test)
+	endif()
+
+	set(CMKR_TARGET nxtcache-npc-fields-test)
+	enable_testing()
+	add_test(NAME npc_fields_offline COMMAND nxtcache-npc-fields-test --offline)
+	add_test(NAME npc_fields COMMAND nxtcache-npc-fields-test)
+	set_tests_properties(npc_fields PROPERTIES SKIP_RETURN_CODE 77)
+
+endif()

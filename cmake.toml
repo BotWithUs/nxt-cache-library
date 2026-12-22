@@ -341,3 +341,23 @@ add_test(NAME stylesheet_offline COMMAND nxtcache-stylesheet-test --offline)
 add_test(NAME stylesheet COMMAND nxtcache-stylesheet-test)
 set_tests_properties(stylesheet PROPERTIES SKIP_RETURN_CODE 77)
 """
+
+# NPC static fields: NpcType::decode, its JSON and nxt_get_npc_json. npc_fields_offline
+# decodes hand-built records (no cache). npc_fields sweeps a real cache; its value pins
+# run only on the pinned index-18 version. Exit 77 = cache absent (SKIPPED).
+[target.nxtcache-npc-fields-test]
+condition = "build-tests"
+type = "executable"
+sources = ["src/tests/test_npc_fields.cpp"]
+include-directories = ["src"]
+link-libraries = [
+    "NXTCache",
+    "nlohmann_json::nlohmann_json",
+]
+compile-features = ["cxx_std_20"]
+cmake-after = """
+enable_testing()
+add_test(NAME npc_fields_offline COMMAND nxtcache-npc-fields-test --offline)
+add_test(NAME npc_fields COMMAND nxtcache-npc-fields-test)
+set_tests_properties(npc_fields PROPERTIES SKIP_RETURN_CODE 77)
+"""
