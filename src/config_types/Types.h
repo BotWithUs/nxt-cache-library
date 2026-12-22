@@ -63,8 +63,8 @@ public:
     bool attackOpHasPriority = true;
     bool castsShadows = true;
     int gridSize{1};
-    // Tiles, by inference. maxRange is never below wanderRange, and is wanderRange + 2 when the record
-    // does not carry it.
+    // maxRange is never below wanderRange, and is wanderRange + 2 when the record does not
+    // carry it.
     int wanderRange{5};
     int maxRange{7};
     int turnSpeed{32};

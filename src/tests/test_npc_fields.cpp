@@ -351,6 +351,33 @@ void testUnknownOpcodes()
           "maxRange is derived when the terminator is missing");
 }
 
+// A box value that is cut off reads as 0, as every other short read does.
+void testTruncatedBounds()
+{
+    std::printf("truncated custom bounding\n");
+    struct TruncatedCase
+    {
+        const char *what;
+        Bytes bytes;
+        json box;
+    };
+    const std::vector<TruncatedCase> cases = {
+        {"179 with no value bytes", {179}, {{"min", {0, 0, 0}}, {"max", {0, 0, 0}}}},
+        {"179 missing its last one-byte value",
+         {179, 0x36, 0x37, 0x5E, 0x68, 0x0E},
+         {{"min", {-10, 50, 30}}, {"max", {40, 9, 0}}}},
+        {"179 cut inside its first two-byte value", {179, 0x90}, {{"min", {0, 0, 0}}, {"max", {0, 0, 0}}}},
+        {"179 cut inside a later two-byte value", {179, 0x36, 0x90}, {{"min", {-10, 0, 0}}, {"max", {0, 0, 0}}}},
+    };
+    for (const TruncatedCase &truncated : cases)
+    {
+        const Decoded got = decodeRecord(truncated.bytes);
+        check(isSameDocument(got.doc, expectedDocument({{"customBounding", truncated.box}})) && got.hasOverrun &&
+                  got.bytesLeft == 0,
+              truncated.what);
+    }
+}
+
 int runOffline()
 {
     testDefaults();
@@ -359,6 +386,7 @@ int runOffline()
     testRanges();
     testCursors();
     testSoundsAndBounds();
+    testTruncatedBounds();
     testTransforms();
     testUnknownOpcodes();
     std::printf("%s (%d failed)\n", failures == 0 ? "PASS" : "FAIL", failures);

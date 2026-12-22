@@ -196,7 +196,13 @@ public:
     {
         if (!canRead(1)) { hasOverrun = true; return 0; }
         const bool isOneByte = (buffer[readPosition] & 0xFF) < 128;
-        return readSmart() - (isOneByte ? 0x40 : 0x4000);
+        if (isOneByte)
+        {
+            return readUnsignedByte() - 0x40;
+        }
+        // Checked here so that a value cut off after its first byte reads as 0, unbiased.
+        if (!canRead(2)) { readPosition = writePosition; hasOverrun = true; return 0; }
+        return readUnsignedShort() - 0xC000;
     }
 
     int readInt()

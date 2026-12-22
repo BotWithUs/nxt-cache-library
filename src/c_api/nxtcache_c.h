@@ -544,21 +544,20 @@ NXT_API nxt_result nxt_get_worldmap_elements(nxt_cache *cache,
  *   bool:  isOnMiniMap true, isActive true, walkSmoothing true, attackOpHasPriority true,
  *          castsShadows true, isAlwaysOnTop false, isAlwaysOnBottom false,
  *          isFamiliar false
- *   int:   gridSize 1 and wanderRange 5, in tiles; maxRange, in tiles, never below
- *          wanderRange and wanderRange + 2 when the record does not set it (so 7);
+ *   int:   gridSize 1; wanderRange 5; maxRange, never below wanderRange, and
+ *          wanderRange + 2 when the record does not set it (so 7);
  *          turnSpeed 32 (0 is a real value); resizeX / resizeY / resizeZ 128, where 128 is
  *          a scale of 1.0; priorityOffset 0, SIGNED (-128..127); overlayHeight -1;
  *          basId -1; mapElementId -1 (a worldmap element id); roughBounding -1, an integer
- *          and not a flag (0 differs from absent). That gridSize and the ranges count tiles
- *          is inferred from their use
+ *          and not a flag (0 differs from absent)
  *   sound: backgroundSoundReady / Crawl / Walk / Run -1; backgroundSoundRange 0;
  *          backgroundSoundDropoffRange 0; backgroundSoundVolume 255 (0..255)
  *   cursors: six cursor ids, -1 for none. Entries 0..4 match "options" by index; entry 5
  *          is the option the client adds itself (Examine), which "options" does not hold.
  *   customBounding: null, or {"min": [x, y, z], "max": [x, y, z]} in integers.
  *
- * Deprecated npc keys, each always equal to the key it is an alias of. They were named
- * before the fields were understood, so read the new key instead:
+ * Deprecated npc keys, each always equal to the key it is an alias of. Seven were
+ * misnamed; drawMapDot only had a wrong default. Read the new key instead:
  *   drawMapDot = isOnMiniMap, rotation = turnSpeed, isVisible = isActive,
  *   isClickable = walkSmoothing, walkAnimationId = backgroundSoundReady,
  *   rotate180Animation = backgroundSoundCrawl,

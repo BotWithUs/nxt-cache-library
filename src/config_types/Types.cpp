@@ -416,8 +416,8 @@ void NpcType::decode(RSBuffer &buffer)
             break;
         }
     }
-    // Every way out of the loop ends here, so a record that stops early still has a
-    // consistent range.
+    // Every break out of the loop ends here, so a record that stops early still has a
+    // consistent range. A decode that throws does not get here.
     maxRange = std::max(rawMaxRange.value_or(wanderRange + 2), wanderRange);
 }
 

@@ -158,8 +158,8 @@ inline json toJson(const std::optional<NpcType::Bounds> &bounds)
     };
 }
 
-// The names these fields had before their meaning was known. Kept as aliases because hosts
-// read them; new code should use the current key.
+// The keys these fields had before: seven were misnamed, and drawMapDot only had a wrong
+// default. Kept as aliases because hosts read them; new code should use the current key.
 inline void addDeprecatedNpcKeys(json &doc)
 {
     constexpr std::pair<const char *, const char *> kAliases[] = {
