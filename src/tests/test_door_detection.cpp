@@ -29,6 +29,7 @@ constexpr int kLocIndex = 16;
 constexpr int kSquareX = 50;
 constexpr int kSquareY = 50;
 constexpr int kWallShape = 0;
+constexpr int kCornerShape = 2;
 constexpr int kDiagonalShape = 9;
 constexpr int kNoDoor = -1;
 
@@ -173,6 +174,16 @@ const std::vector<DoorCase> &doorCases()
          LocRecord{}.name("Large door").membersOption(0, "Open"), kWallShape, 0},
         {"opcode absent, \"Pass-through\" on a barrier",
          LocRecord{}.name("Magical barrier").option(0, "Pass-through"), kWallShape, 0},
+        {"opcode absent, \"Go-through\" on a gate",
+         LocRecord{}.name("City gate").option(0, "Go-through"), kWallShape, 0},
+        {"opcode absent, \"Enter\" on a doorway",
+         LocRecord{}.name("Doorway").option(0, "Enter"), kWallShape, 0},
+        {"opcode absent, \"Open Doors\" on a corner wall",
+         LocRecord{}.name("Large door").option(0, "Open Doors"), kCornerShape, 0},
+        {"opcode absent, \"Pass\"",
+         LocRecord{}.name("Barrier").option(0, "Pass"), kWallShape, 0},
+        {"opcode absent, \"Quick open\" before \"Open\": only whole options match",
+         LocRecord{}.name("Gate").option(0, "Quick open").option(1, "Open"), kWallShape, 1},
         {"opcode absent, \"Knock-at\" before \"Open\": the slot that opens",
          LocRecord{}.name("Large door").option(0, "Knock-at").option(1, "Open"), kWallShape, 1},
         {"opcode absent, diagonal door",
@@ -198,6 +209,11 @@ const std::vector<DoorCase> &doorCases()
         // Doors that say 1 keep the old rule: any option counts, first slot wins.
         {"opcode says 1, only \"Knock-at\"",
          LocRecord{}.name("Door").interactType(1).option(1, "Knock-at"), kWallShape, 1},
+        {"opcode says 1, \"Shout-through\" before \"Open\": the first slot",
+         LocRecord{}.name("Door").interactType(1).option(0, "Shout-through").option(1, "Open"),
+         kWallShape, 0},
+        {"opcode says 2, \"Open\"",
+         LocRecord{}.name("Door").interactType(2).option(0, "Open"), kWallShape, 0},
         {"opcode says 1, no option",
          LocRecord{}.name("Door").interactType(1), kWallShape, kNoDoor},
     };
@@ -220,6 +236,8 @@ const std::vector<DoorCase> &multilocCases()
          LocRecord{}.name("Door").option(0, "Open").multiloc(kActiveNoOption), kWallShape, kNoDoor},
         {"multiloc says 1, active opcode absent",
          LocRecord{}.interactType(1).multiloc(kActiveAbsent), kWallShape, 0},
+        {"multiloc says 1, active says 0",
+         LocRecord{}.interactType(1).multiloc(kActiveZero), kWallShape, 0},
         {"multiloc says 0, active opcode absent",
          LocRecord{}.interactType(0).multiloc(kActiveAbsent), kWallShape, kNoDoor},
     };
@@ -298,6 +316,16 @@ void testCase(const DoorCase &doorCase, std::size_t index, const maps::MapSquare
               + ", got " + std::to_string(slot) + ", CLIP_DOOR " + (isFlagged ? "set" : "clear"));
 }
 
+// What a solid placement of this shape at rotation 0 puts on its own tile.
+uint32_t expectedCollision(int shape)
+{
+    if (shape == kDiagonalShape)
+    {
+        return maps::CLIP_OBJECT;
+    }
+    return shape == kCornerShape ? maps::CLIP_WALL_W | maps::CLIP_WALL_N : maps::CLIP_WALL_W;
+}
+
 // The wall itself never depends on whether the placement is a door.
 void testCollision(const std::vector<DoorCase> &cases, const maps::MapSquareClip &clip)
 {
@@ -305,9 +333,8 @@ void testCollision(const std::vector<DoorCase> &cases, const maps::MapSquareClip
     for (std::size_t i = 0; i < cases.size(); ++i)
     {
         const bool isSolid = std::string(cases[i].label).find("not solid") == std::string::npos;
-        const uint32_t wall = cases[i].shape == kDiagonalShape ? maps::CLIP_OBJECT : maps::CLIP_WALL_W;
         const uint32_t flags = clip.flags[0][kCaseTileX][caseTileY(i)] & ~maps::CLIP_DOOR;
-        isIntact = isIntact && flags == (isSolid ? wall : 0u);
+        isIntact = isIntact && flags == (isSolid ? expectedCollision(cases[i].shape) : 0u);
     }
     check(isIntact, "every solid placement keeps exactly its own collision");
 }

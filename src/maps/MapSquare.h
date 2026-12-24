@@ -143,7 +143,9 @@ const LocationType *resolveActiveLoc(CacheSource &source, DefCache &defs,
 // in the square. Collision (walls, footprint, solidity, interactType) comes from
 // the placed def; whether a placement is a crossing, and which option it clicks,
 // comes from resolveActiveLoc's active variant, because a multiloc's options live
-// on its transforms. Crossing::objectId stays the placed (base) id, which is the
+// on its transforms. When the placed def carries no interactType (opcode 19), the
+// active variant's name, its options and an interactType of 0 of its own decide
+// whether the placement is a door. Crossing::objectId stays the placed (base) id, which is the
 // id the server knows the loc by. The clip-only path (outCrossings == nullptr)
 // writes the same clip grid as the path that collects crossings.
 bool buildMapSquareClip(CacheSource &source, int squareX, int squareY,
