@@ -116,6 +116,10 @@ constexpr DoorPin kPins[] = {
     {"varp multiloc door", 118019, 3201, 3169, 0, true, 2406, 0, "Open"},
     // Ordinary door, no transforms: must be unaffected.
     {"Lumbridge castle door (plain)", 12348, 3207, 3217, 0, false, 12348, 0, "Open"},
+    // Defs without the interact-type opcode (19), which are doors all the same.
+    {"Lumbridge church door (no opcode 19)", 36999, 3239, 3210, 0, false, 36999, 0, "Open"},
+    {"Port Sarim church door (no opcode 19)", 39975, 3001, 3177, 0, false, 39975, 0, "Open"},
+    {"Yanille large door (no opcode 19)", 17089, 2536, 3083, 0, false, 17089, 0, "Open"},
 };
 
 // The cache still describes the pin the way it did when it was taken.

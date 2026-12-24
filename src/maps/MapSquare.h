@@ -47,7 +47,7 @@ enum ClipFlag : uint32_t
 // macros in the C ABI; keep the numeric values in lock-step.
 enum class CrossingKind : uint8_t
 {
-    Door        = 0,  // shape 0-3/9 wall with interactType + an option ("Open"/"Enter")
+    Door        = 0,  // shape 0-3/9 wall that doorOptionIndex() accepts ("Open"/"Enter")
     ClimbOver   = 1,  // climb-over / cross / squeeze / jump shortcut (same-plane)
     PlaneChange = 2,  // ladder / stair: a climb-up/down option (vertical)
     Agility     = 3,  // agility-cursor shortcut

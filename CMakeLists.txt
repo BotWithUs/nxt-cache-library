@@ -565,6 +565,40 @@ if(NXTCACHE_BUILD_TESTS) # build-tests
 	set_tests_properties(multiloc_doors PROPERTIES SKIP_RETURN_CODE 77)
 
 endif()
+# Target: nxtcache-door-detection-test
+if(NXTCACHE_BUILD_TESTS) # build-tests
+	set(nxtcache-door-detection-test_SOURCES
+		cmake.toml
+		"src/tests/test_door_detection.cpp"
+	)
+
+	add_executable(nxtcache-door-detection-test)
+
+	target_sources(nxtcache-door-detection-test PRIVATE ${nxtcache-door-detection-test_SOURCES})
+	source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${nxtcache-door-detection-test_SOURCES})
+
+	target_compile_features(nxtcache-door-detection-test PRIVATE
+		cxx_std_20
+	)
+
+	target_include_directories(nxtcache-door-detection-test PRIVATE
+		src
+	)
+
+	target_link_libraries(nxtcache-door-detection-test PRIVATE
+		NXTCache
+	)
+
+	get_directory_property(CMKR_VS_STARTUP_PROJECT DIRECTORY ${PROJECT_SOURCE_DIR} DEFINITION VS_STARTUP_PROJECT)
+	if(NOT CMKR_VS_STARTUP_PROJECT)
+		set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT nxtcache-door-detection-test)
+	endif()
+
+	set(CMKR_TARGET nxtcache-door-detection-test)
+	enable_testing()
+	add_test(NAME door_detection COMMAND nxtcache-door-detection-test)
+
+endif()
 # Target: nxtcache-config-decode-test
 if(NXTCACHE_BUILD_TESTS) # build-tests
 	set(nxtcache-config-decode-test_SOURCES
