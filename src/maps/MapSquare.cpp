@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -359,18 +360,6 @@ bool containsCaseInsensitive(const std::string &haystack, const char *needle)
     return lower.find(needle) != std::string::npos;
 }
 
-bool hasAnyOption(const LocationType &loc)
-{
-    for (const std::string &opt : loc.options)
-    {
-        if (!opt.empty())
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool isClimbOver(const std::string &opt)
 {
     return containsCaseInsensitive(opt, "over")
@@ -456,6 +445,57 @@ uint8_t firstOptionIndex(const LocationType &loc)
         }
     }
     return kNoOption;
+}
+
+// The options that take the player through a door, lower case with spaces for hyphens.
+constexpr const char *kPassingOptions[] = {
+    "open", "open doors", "enter", "pass", "pass through", "go through", "walk through",
+};
+
+// What a loc a player passes through is called. "Enter" on a portal or a crack leads
+// somewhere else, and "Open" on a plain wall is no door.
+constexpr const char *kDoorNames[] = {"door", "gate", "barrier"};
+
+bool isPassingOption(const std::string &opt)
+{
+    std::string normalized = opt;
+    std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char ch)
+                   { return ch == '-' ? ' ' : static_cast<char>(std::tolower(ch)); });
+    return std::find(std::begin(kPassingOptions), std::end(kPassingOptions), normalized)
+        != std::end(kPassingOptions);
+}
+
+bool hasDoorName(const LocationType &loc)
+{
+    return std::any_of(std::begin(kDoorNames), std::end(kDoorNames), [&loc](const char *word)
+                       { return containsCaseInsensitive(loc.name, word); });
+}
+
+uint8_t passingOptionIndex(const LocationType &loc)
+{
+    for (std::size_t i = 0; i < loc.options.size(); ++i)
+    {
+        if (isPassingOption(loc.options[i]))
+        {
+            return static_cast<uint8_t>(i);
+        }
+    }
+    return kNoOption;
+}
+
+// The option that opens a wall placement, or kNoOption when it is not a door.
+// interactType decides when the placed def carries it: above 0, any option makes a door;
+// 0 never does. A def without it is clickable whenever it has an option, but so is much
+// that is no door (a wall to repair, a cage to pick), so there the loc must be named as
+// a door and the option must be one that leads through it.
+uint8_t doorOptionIndex(const LocationType &placed, const LocationType &active)
+{
+    if (placed.hasInteractType)
+    {
+        return placed.interactType > 0 ? firstOptionIndex(active) : kNoOption;
+    }
+    const bool isActiveInert = active.hasInteractType && active.interactType == 0;
+    return !isActiveInert && hasDoorName(active) ? passingOptionIndex(active) : kNoOption;
 }
 
 uint8_t climbOverOptionIndex(const LocationType &loc)
@@ -778,8 +818,8 @@ void applyPlacement(MapSquareClip &clip, const LocationType &placed,
         return;
     }
 
-    const bool isDoor = placed.interactType > 0 && active != nullptr && hasAnyOption(*active);
-    const uint8_t doorOption = active != nullptr ? firstOptionIndex(*active) : kNoOption;
+    const uint8_t doorOption = active != nullptr ? doorOptionIndex(placed, *active) : kNoOption;
+    const bool isDoor = doorOption != kNoOption;
     if (loc.shape >= 0 && loc.shape <= 3)
     {
         addWallCollision(clip, effectivePlane, loc.localX, loc.localY, loc.shape, loc.rotation);

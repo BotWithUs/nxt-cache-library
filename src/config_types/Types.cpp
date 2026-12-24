@@ -624,6 +624,7 @@ void LocationType::decode(RSBuffer &buffer)
         else if (opcode == 19)
         {
             interactType = buffer.readUnsignedByte();
+            hasInteractType = true;
         }
         else if (opcode == 21 || opcode == 22 || opcode == 23)
         {
