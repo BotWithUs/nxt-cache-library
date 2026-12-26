@@ -4,6 +4,7 @@
 #include "core/RSBuffer.h"
 
 #include <map>
+#include <optional>
 #include <set>
 
 class Archive
@@ -13,7 +14,10 @@ public:
     int nameHash{};
     int crc{};
     int hash{};
-    int version{};
+    int version{};  // from the reference table
+    // The version saved beside the data last read from a local cache. nullopt when
+    // there is none to compare: a cache without the column, a NULL, or live data.
+    std::optional<int> storedVersion;
     int compressedSize{};
     int uncompressedSize{};
     bool loaded = false;

@@ -97,7 +97,9 @@ bool isGameValMetaKeyReserved(std::string_view key);
 // An existing `outFile` is replaced by the rename (atomically, on one volume);
 // on failure it is left untouched and the scratch file is removed.
 // Throws std::runtime_error when index 67 has no archives, an archive is absent
-// or decodes to nothing, or a bit table maps onto varbits of another domain;
+// or decodes to nothing, an archive is stored at another version than index 67
+// lists (Archive::storedVersion; not checked when the cache stores none), or a
+// bit table maps onto varbits of another domain;
 // GameValDbIoError when sqlite or the filesystem fails.
 GameValDbResult buildGameValDb(CacheSource &cache, const std::filesystem::path &outFile,
                                const std::vector<std::pair<std::string, std::string>> &extraMeta);

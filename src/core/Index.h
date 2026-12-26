@@ -62,7 +62,7 @@ private:
 
     char decodeReferenceBlob(RSBuffer &buffer);
 
-    char readArchiveBlob(int archiveId, RSBuffer &buffer);
+    char readArchiveBlob(int archiveId, RSBuffer &buffer, std::optional<int> &outStoredVersion);
 
     static char decodeArchiveBlob(Archive &archive, RSBuffer &buffer);
 

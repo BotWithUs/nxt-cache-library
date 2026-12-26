@@ -1,14 +1,16 @@
 // nxt_build_gameval_db + nxt_gameval_index_version, through the C ABI only.
 //
 //   nxtcache-gameval-c-api-test <nxtcache-dumper> [cache-dir]
+//   nxtcache-gameval-c-api-test <nxtcache-dumper> --offline
 //
 // cache-dir defaults to $NXTCACHE_TEST_CACHE, then C:\ProgramData\Jagex\RuneScape.
 // The cache is only read; every database goes to a fresh temp directory that is
 // deleted afterwards.
 //
 // Checks that need no cache run first and always: argument validation and the
-// "index 67 absent" result, against an empty directory. Then, when the cache has
-// js5-67.jcache:
+// "index 67 absent" result, against an empty directory, and stored archive versions
+// that do or do not match index 67's table, against small synthetic caches (export
+// and dumper). --offline stops there. Then, when the cache has js5-67.jcache:
 //   - the export's database is row-identical to `nxtcache-dumper --type gameval
 //     --sqlite` from the same cache (same schema, rows, and meta but for
 //     generator/built),
@@ -27,6 +29,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <random>
 #include <string>
 #include <tuple>
@@ -236,6 +239,210 @@ void checkAbsentIndex(const fs::path &tmp)
     check(fs::is_empty(emptyDir), "the cache directory is still empty (no js5-67.jcache created)");
 }
 
+// ---- stored archive versions, on synthetic caches ----------------------------
+
+constexpr int kFirstArchive = 24;   // interface
+constexpr int kSecondArchive = 28;  // loc
+constexpr int kListedVersion = 1000;
+
+struct StoredArchive
+{
+    int id = 0;
+    std::string name;            // its one entry, id 7
+    std::optional<int> version;  // nullopt: NULL in the version column
+};
+
+void putInt(std::string &out, int v)
+{
+    for (int shift = 24; shift >= 0; shift -= 8)
+    {
+        out.push_back(static_cast<char>(v >> shift));
+    }
+}
+
+void putShort(std::string &out, int v)
+{
+    out.push_back(static_cast<char>(v >> 8));
+    out.push_back(static_cast<char>(v));
+}
+
+// An uncompressed JS5 container.
+std::string container(const std::string &payload)
+{
+    std::string out(1, '\0');
+    putInt(out, static_cast<int>(payload.size()));
+    return out + payload;
+}
+
+// A format-6 reference table: every archive at kListedVersion with one file, id 0.
+std::string referenceTable(const std::vector<StoredArchive> &archives)
+{
+    std::string t(1, '\6');
+    putInt(t, 77);       // index version
+    t.push_back('\0');  // no names, whirlpools, sizes or hashes
+    putShort(t, static_cast<int>(archives.size()));
+    int previous = 0;
+    for (const StoredArchive &a : archives)
+    {
+        putShort(t, a.id - previous);
+        previous = a.id;
+    }
+    for (size_t i = 0; i < archives.size(); i++)
+    {
+        putInt(t, 0);  // crc
+    }
+    for (size_t i = 0; i < archives.size(); i++)
+    {
+        putInt(t, kListedVersion);
+    }
+    for (size_t i = 0; i < archives.size(); i++)
+    {
+        putShort(t, 1);  // file count
+    }
+    for (size_t i = 0; i < archives.size(); i++)
+    {
+        putShort(t, 0);  // file id
+    }
+    return t;
+}
+
+// A sparse gameval table naming one id.
+std::string gamevalTable(const std::string &name)
+{
+    std::string t;
+    putInt(t, 2);  // format
+    putInt(t, 1);  // count
+    putInt(t, 7);  // id
+    putInt(t, 0);  // name offset
+    return t + name + '\0';
+}
+
+bool insertBlob(sqlite3 *db, const std::string &sql, int key, const std::string &blob, std::optional<int> version)
+{
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        return false;
+    }
+    sqlite3_bind_int(stmt, 1, key);
+    sqlite3_bind_blob(stmt, 2, blob.data(), static_cast<int>(blob.size()), SQLITE_TRANSIENT);
+    if (version && sqlite3_bind_parameter_count(stmt) == 3)
+    {
+        sqlite3_bind_int(stmt, 3, *version);
+    }
+    const bool isInserted = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return isInserted;
+}
+
+// Writes dir/js5-67.jcache with the game's columns, or only nxtcache-mirror's key and data.
+bool writeCache(const fs::path &dir, const std::vector<StoredArchive> &archives, bool hasVersionColumn)
+{
+    fs::create_directories(dir);
+    sqlite3 *db = nullptr;
+    bool isWritten = sqlite3_open(utf8(dir / "js5-67.jcache").c_str(), &db) == SQLITE_OK;
+    const std::string columns = hasVersionColumn ? "(KEY INTEGER PRIMARY KEY, DATA BLOB, VERSION INTEGER, CRC INTEGER)"
+                                                 : "(key INTEGER PRIMARY KEY, data BLOB)";
+    const std::string values = hasVersionColumn ? " (key, data, version) VALUES (?, ?, ?)" : " (key, data) VALUES (?, ?)";
+    for (const char *table : {"cache", "cache_index"})
+    {
+        const std::string sql = std::string("CREATE TABLE ") + table + columns;
+        isWritten = isWritten && sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
+    }
+    isWritten = isWritten && insertBlob(db, "INSERT INTO cache_index" + values, 1, container(referenceTable(archives)), 77);
+    for (const StoredArchive &a : archives)
+    {
+        isWritten = isWritten && insertBlob(db, "INSERT INTO cache" + values, a.id, container(gamevalTable(a.name)), a.version);
+    }
+    sqlite3_close(db);
+    return isWritten;
+}
+
+bool hasText(const std::string &text, const std::string &part)
+{
+    return text.find(part) != std::string::npos;
+}
+
+void checkRefused(const fs::path &dumper, const fs::path &tmp, const fs::path &dir, nxt_cache *cache, int storedVersion)
+{
+    const fs::path out = tmp / "kept.sqlite";
+    { std::ofstream(out, std::ios::binary) << "the previous name file"; }
+    const std::vector<char> before = fileBytes(out);
+    const nxt_result rc = nxt_build_gameval_db(cache, utf8(out).c_str(), nullptr);
+    const std::string error = rc == NXT_OK ? "" : nxt_last_error();
+    check(rc == NXT_ERR_DECODE, "build -> NXT_ERR_DECODE (got " + std::to_string(rc) + ": " + error + ")");
+    check(hasText(error, "archive " + std::to_string(kSecondArchive) + " ") &&
+              hasText(error, "version " + std::to_string(storedVersion) + " ") &&
+              hasText(error, "version " + std::to_string(kListedVersion) + ":") &&
+              hasText(error, "part-way through an update") && hasText(error, "retry"),
+          "the message names the archive and both versions, and says to retry after the update");
+    check(fileBytes(out) == before && !isPresent(partialOf(out)), "the existing file is byte-for-byte unchanged, no .partial");
+    // Only the name file is refused: the archive still reads as before.
+    char *text = nullptr;
+    size_t length = 0;
+    check(nxt_get_gameval_group_json(cache, "loc", &text, &length) == NXT_OK && text != nullptr && hasText(text, "SECOND"),
+          "nxt_get_gameval_group_json still reads the archive");
+    nxt_free(text);
+    const int exitCode = run(dumper, {"--cache", utf8(dir), "--type", "gameval", "--sqlite", utf8(out), "--force"});
+    check(exitCode == 1, "dumper --sqlite --force -> exit code 1 (got " + std::to_string(exitCode) + ")");
+    check(fileBytes(out) == before && !isPresent(partialOf(out)), "the dumper left the existing file unchanged too");
+}
+
+void checkBuilds(const fs::path &dumper, const fs::path &tmp, const fs::path &dir, nxt_cache *cache)
+{
+    const std::vector<Row> want = {{"interface", 7, "FIRST"}, {"loc", 7, "SECOND"}};
+    const fs::path mine = tmp / "built.sqlite";
+    const nxt_result rc = nxt_build_gameval_db(cache, utf8(mine).c_str(), nullptr);
+    const std::string reason = rc == NXT_OK ? "" : std::string(": ") + nxt_last_error();
+    check(rc == NXT_OK, "build -> NXT_OK (got " + std::to_string(rc) + reason + ")");
+    check(readDb(mine).rows == want, "the database holds both archives' names");
+    const fs::path theirs = tmp / "built-dumper.sqlite";
+    const int exitCode = run(dumper, {"--cache", utf8(dir), "--type", "gameval", "--sqlite", utf8(theirs), "--force"});
+    check(exitCode == 0 && readDb(theirs).rows == want,
+          "dumper --sqlite -> exit code 0 (got " + std::to_string(exitCode) + ") and the same names");
+}
+
+void checkStoredVersions(const fs::path &dumper, const fs::path &tmp)
+{
+    struct Case
+    {
+        const char *name;
+        std::optional<int> secondVersion;
+        bool hasVersionColumn;
+        bool isRefused;
+    };
+    const Case cases[] = {
+        {"all-match", kListedVersion, true, false},
+        {"one-older", kListedVersion - 1, true, true},
+        {"one-newer", kListedVersion + 1, true, true},
+        {"no-version-column", std::nullopt, false, false},
+        {"null-version", std::nullopt, true, false},
+    };
+    for (const Case &c : cases)
+    {
+        std::printf("synthetic cache: %s\n", c.name);
+        const fs::path dir = tmp / c.name;
+        const bool isWritten = writeCache(
+            dir, {{kFirstArchive, "FIRST", kListedVersion}, {kSecondArchive, "SECOND", c.secondVersion}}, c.hasVersionColumn);
+        nxt_cache *cache = nxt_cache_open_local(utf8(dir).c_str());
+        check(isWritten && cache != nullptr, "written and opened");
+        if (!isWritten || cache == nullptr)
+        {
+            nxt_cache_close(cache);
+            continue;
+        }
+        if (c.isRefused)
+        {
+            checkRefused(dumper, tmp, dir, cache, *c.secondVersion);
+        }
+        else
+        {
+            checkBuilds(dumper, tmp, dir, cache);
+        }
+        nxt_cache_close(cache);
+    }
+}
+
 // ---- checks against the real cache ------------------------------------------
 
 void checkAgainstDumper(const fs::path &dumper, const std::string &cacheDir,
@@ -359,7 +566,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2)
     {
-        std::fprintf(stderr, "usage: %s <nxtcache-dumper> [cache-dir]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <nxtcache-dumper> [cache-dir | --offline]\n", argv[0]);
         return 2;
     }
     const fs::path dumper = argv[1];
@@ -367,6 +574,11 @@ int main(int argc, char **argv)
     const fs::path tmp = makeTempDir();
 
     checkAbsentIndex(tmp);
+    checkStoredVersions(dumper, tmp);
+    if (cacheDir == "--offline")
+    {
+        return finish(tmp, 0);
+    }
 
     if (!isPresent(fs::path(cacheDir) / "js5-67.jcache"))
     {

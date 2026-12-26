@@ -65,7 +65,7 @@ Archive &Index::archive(int archiveId)
         return archive;
     }
     RSBuffer buffer(0);
-    char err = readArchiveBlob(archiveId, buffer);
+    char err = readArchiveBlob(archiveId, buffer, archive.storedVersion);
     if (err != 0)
     {
         std::printf("Failed to read archive blob\n");
@@ -154,8 +154,9 @@ char Index::readReferenceBlob(RSBuffer &buffer)
     return INDEX_OK;
 }
 
-char Index::readArchiveBlob(int archiveId, RSBuffer &buffer)
+char Index::readArchiveBlob(int archiveId, RSBuffer &buffer, std::optional<int> &outStoredVersion)
 {
+    outStoredVersion.reset();
     if (!db)
     {
         std::printf("Database connection is null or not open.\n");
@@ -174,8 +175,14 @@ char Index::readArchiveBlob(int archiveId, RSBuffer &buffer)
         return SQL_DATABASE_NOT_READABLE;
     }
 
+    // The game's caches have a version column, the mirror tool's do not. Only
+    // SQLITE_ERROR means "no such column"; on a busy database keep asking for it,
+    // so that a running update cannot pass for a cache without versions.
+    const bool hasVersion = sqlite3_table_column_metadata(db, nullptr, "cache", "version", nullptr, nullptr,
+                                                          nullptr, nullptr, nullptr) != SQLITE_ERROR;
     sqlite3_stmt *stmt;
-    const char *sql = "SELECT key, data FROM cache WHERE key = ?";
+    const char *sql = hasVersion ? "SELECT key, data, version FROM cache WHERE key = ?"
+                                 : "SELECT key, data FROM cache WHERE key = ?";
 
     int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr);
     if (rc != SQLITE_OK)
@@ -201,6 +208,10 @@ char Index::readArchiveBlob(int archiveId, RSBuffer &buffer)
         if (blob_data && blob_size > 0)
         {
             buffer.writeFully((char *) blob_data, blob_size);
+            if (hasVersion && sqlite3_column_type(stmt, 2) != SQLITE_NULL)
+            {
+                outStoredVersion = sqlite3_column_int(stmt, 2);
+            }
         }
         else
         {

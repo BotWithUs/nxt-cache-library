@@ -293,6 +293,12 @@ NXT_API nxt_result nxt_gameval_index_version(nxt_cache *cache, int32_t *out_vers
      NXT_ERR_NOT_FOUND index 67 is absent (see above). Nothing is written.
      NXT_ERR_DECODE    an archive that index 67 lists is missing or decodes to
                        nothing, or a bit table maps onto varbits of another domain.
+                       Also when an archive is stored at another version than
+                       index 67 lists, older or newer: the game cache is part-way
+                       through an update. Retry once the game has finished
+                       updating, on a newly opened handle, because a handle keeps
+                       the reference table it loaded. A cache that stores no
+                       versions (nxtcache-mirror's) is not checked.
      NXT_ERR_IO        sqlite failed, or the .partial file could not be cleared or
                        renamed over out_path (unwritable directory, out_path is a
                        directory, or out_path is held open).

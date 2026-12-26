@@ -64,6 +64,22 @@ struct EtypeTable
     const GameValBitTable *bitSpec = nullptr;  // set on a split-out bit table
 };
 
+// The game saves an index's reference table before its archives, so during an
+// update the table can list versions the stored archives do not have yet. Names
+// from such an archive would be baked under the wrong index_version.
+void requireListedVersion(const Archive &archive)
+{
+    if (!archive.storedVersion || *archive.storedVersion == archive.version)
+    {
+        return;
+    }
+    throw std::runtime_error("gameval archive " + std::to_string(archive.id) + " is stored at version " +
+                             std::to_string(*archive.storedVersion) + " but index 67 lists version " +
+                             std::to_string(archive.version) +
+                             ": the game cache is part-way through an update; retry once the game has "
+                             "finished updating");
+}
+
 std::vector<GameValEntry> readGroup(CacheSource &cache, int archiveId)
 {
     Archive &archive = cache.archive(kGameValIndex, archiveId);
@@ -72,6 +88,7 @@ std::vector<GameValEntry> readGroup(CacheSource &cache, int archiveId)
         throw std::runtime_error("gameval archive " + std::to_string(archiveId) +
                                  " is listed by index 67 but absent");
     }
+    requireListedVersion(archive);
     RSBuffer buffer = archive.readFile(0);
     if (buffer.buffer == nullptr || buffer.remaining() == 0)
     {
