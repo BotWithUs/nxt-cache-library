@@ -25,7 +25,7 @@ public:
         auto &index = cache->index(this->indexId);
         if (this->archiveId != -1)
         {
-            auto &archive = index.archive(this->archiveId);
+            auto &archive = cache->archive(this->indexId, this->archiveId);
             return static_cast<uint32_t>(archive.files.size());
         }
         if (index.archives.empty())
@@ -35,7 +35,7 @@ public:
         auto end = index.archives.end();
         --end;
         auto lastKey = end->first;
-        auto &last = index.archive(lastKey);
+        auto &last = cache->archive(this->indexId, lastKey);
         if (last.files.empty())
         {
             return 0;
@@ -47,7 +47,6 @@ public:
 
     Type &load(int id)
     {
-        auto &index = cache->index(this->indexId);
         int aid = this->archiveId;
         int file = id;
         if (aid == -1)
@@ -55,7 +54,7 @@ public:
             aid = id >> shift;
             file = id & ((1 << shift) - 1);
         }
-        auto &archive = index.archive(aid);
+        auto &archive = cache->archive(this->indexId, aid);
         auto buffer = archive.readFile(file);
         Type type{};
         type.id = id;
@@ -87,7 +86,6 @@ public:
             {
                 continue;
             }
-            auto &index = cache->index(this->indexId);
             int aid = this->archiveId;
             int file = key;
             if (aid == -1)
@@ -95,7 +93,7 @@ public:
                 aid = key >> shift;
                 file = key & ((1 << shift) - 1);
             }
-            auto &archive = index.archive(aid);
+            auto &archive = cache->archive(this->indexId, aid);
             auto buffer = archive.readFile(file);
             if (buffer.buffer != nullptr && buffer.remaining() > 0)
             {

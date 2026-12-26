@@ -42,6 +42,8 @@ public:
     std::vector<int> archiveIds;
     std::map<int, Archive> archives;
 
+    // Throws std::runtime_error when the stored reference table is damaged. A cache
+    // without one gives an index with no archives.
     explicit Index(int id, const std::string &file, FallbackFn fallback = {});
 
     ~Index();
@@ -49,6 +51,8 @@ public:
     Index(const Index &) = delete;
     Index &operator=(const Index &) = delete;
 
+    // Damaged data leaves the archive not loaded with isDamaged set, and the next
+    // call reads it again. RSCache::archive turns that into an exception.
     Archive &archive(int archiveId);
 
     // Lets RSCache install/replace the fallback after construction (e.g. when

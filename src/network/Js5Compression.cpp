@@ -6,6 +6,7 @@
 #include <lzma.h>
 
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 
 namespace js5 {
@@ -34,7 +35,7 @@ std::vector<uint8_t> decompress(const uint8_t *data, size_t size)
 
     if (type == 0)
     {
-        if (size < 5 + compressedSize)
+        if (compressedSize > size - 5)
         {
             throw std::runtime_error("js5 decompress: truncated raw payload");
         }
@@ -46,13 +47,18 @@ std::vector<uint8_t> decompress(const uint8_t *data, size_t size)
         throw std::runtime_error("js5 decompress: buffer too small for type+sizes");
     }
     uint32_t uncompressedSize = readU32BE(data + 5);
-    if (size < 9 + compressedSize)
+    if (compressedSize > size - 9)
     {
         throw std::runtime_error("js5 decompress: truncated compressed payload");
     }
 
     if (type == 2)
     {
+        if (compressedSize == 0)
+        {
+            // gzip::decompress never returns on empty input.
+            throw std::runtime_error("js5 decompress: empty gzip payload");
+        }
         // gzip-hpp auto-detects gzip vs zlib via window_bits = 15 + 32
         auto out = gzip::decompress(reinterpret_cast<const char *>(data + 9), compressedSize);
         if (out.size() != uncompressedSize)
@@ -64,6 +70,11 @@ std::vector<uint8_t> decompress(const uint8_t *data, size_t size)
 
     if (type == 1)
     {
+        // libbz2 takes 32-bit lengths, and the header below adds 4.
+        if (compressedSize > std::numeric_limits<uint32_t>::max() - 4)
+        {
+            throw std::runtime_error("js5 decompress: bzip2 payload too large");
+        }
         // JS5 strips the 4-byte BZh8 header from the bzip2 stream — re-prepend it
         // before handing to libbz2.
         std::vector<uint8_t> framed(4 + compressedSize);

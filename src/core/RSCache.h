@@ -31,6 +31,7 @@ public:
     FileHeader &file(int indexId, int archiveId, int fileId);
 
     std::vector<int> archiveIds(int indexId) override;
+    // Throws std::runtime_error when the stored archive is damaged.
     Archive &archive(int indexId, int archiveId) override;
     int indexVersion(int indexId) override;
     std::vector<int> fileIds(int indexId, int archiveId) override;

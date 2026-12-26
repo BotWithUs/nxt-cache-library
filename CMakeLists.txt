@@ -349,6 +349,44 @@ if(NXTCACHE_BUILD_TESTS) # build-tests
 	add_test(NAME scriptvartype_init COMMAND nxtcache-svt-init-test)
 
 endif()
+# Target: nxtcache-damaged-archives-test
+if(NXTCACHE_BUILD_TESTS) # build-tests
+	set(nxtcache-damaged-archives-test_SOURCES
+		cmake.toml
+		"src/tests/test_damaged_archives.cpp"
+	)
+
+	add_executable(nxtcache-damaged-archives-test)
+
+	target_sources(nxtcache-damaged-archives-test PRIVATE ${nxtcache-damaged-archives-test_SOURCES})
+	source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${nxtcache-damaged-archives-test_SOURCES})
+
+	target_compile_features(nxtcache-damaged-archives-test PRIVATE
+		cxx_std_20
+	)
+
+	target_include_directories(nxtcache-damaged-archives-test PRIVATE
+		src
+	)
+
+	target_link_libraries(nxtcache-damaged-archives-test PRIVATE
+		NXTCache
+		unofficial::sqlite3::sqlite3
+		ZLIB::ZLIB
+		BZip2::BZip2
+		LibLZMA::LibLZMA
+	)
+
+	get_directory_property(CMKR_VS_STARTUP_PROJECT DIRECTORY ${PROJECT_SOURCE_DIR} DEFINITION VS_STARTUP_PROJECT)
+	if(NOT CMKR_VS_STARTUP_PROJECT)
+		set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT nxtcache-damaged-archives-test)
+	endif()
+
+	set(CMKR_TARGET nxtcache-damaged-archives-test)
+	enable_testing()
+	add_test(NAME damaged_archives COMMAND nxtcache-damaged-archives-test)
+
+endif()
 # Target: nxtcache-varp-test
 if(NXTCACHE_BUILD_TESTS) # build-tests
 	set(nxtcache-varp-test_SOURCES

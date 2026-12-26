@@ -8,6 +8,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -48,7 +50,14 @@ Index::Index(int id, const std::string &file, FallbackFn fallback)
         }
     }
 
-    Index::decompress(buffer);
+    const bool isStored = buffer.size() != 0;
+    if (Index::decompress(buffer) != DECOMPRESSION_OK && isStored)
+    {
+        // An index without archives would pass for a cache that lacks this index.
+        sqlite3_close(db);  // no destructor runs after a throw
+        throw std::runtime_error("index " + std::to_string(id) +
+                                 ": the reference table is damaged and cannot be decompressed");
+    }
     decodeReferenceBlob(buffer);
 }
 
@@ -64,6 +73,7 @@ Archive &Index::archive(int archiveId)
     {
         return archive;
     }
+    archive.isDamaged = false;
     RSBuffer buffer(0);
     char err = readArchiveBlob(archiveId, buffer);
     if (err != 0)
@@ -94,9 +104,11 @@ Archive &Index::archive(int archiveId)
         }
     }
 
+    const bool isStored = buffer.size() != 0;
     err = decodeArchiveBlob(archive, buffer);
     if (err != 0)
     {
+        archive.isDamaged = isStored && err == FAILED_DECOMPRESSION;
         std::printf("Failed to decode archive blob\n");
         // Leave loaded=false so a later setFallback + retry can recover.
         return archive;
@@ -330,18 +342,28 @@ char Index::decompress(RSBuffer &buffer)
         {
             auto uncompressed_size = buffer.readInt();
             auto compressed_size = buffer.remaining();
-            auto compressed_data = new char[compressed_size];
-            std::memset(compressed_data, 0, compressed_size);
-            buffer.read(compressed_data, compressed_size);
-            auto uncompressed = gzip::decompress(compressed_data, compressed_size);
-            delete[] compressed_data;
-            if (static_cast<size_t>(uncompressed_size) != uncompressed.size())
+            if (compressed_size == 0)
             {
-                std::printf("Uncompressed size mismatch\n");
+                // gzip::decompress never returns on empty input.
+                std::printf("ZLB decompress failed: no compressed data\n");
                 return FAILED_DECOMPRESSION;
             }
-            buffer.writeFully(uncompressed.data(), uncompressed.size());
-            return DECOMPRESSION_OK;
+            try
+            {
+                auto uncompressed = gzip::decompress(buffer.buffer + buffer.readPosition, compressed_size);
+                if (static_cast<size_t>(uncompressed_size) != uncompressed.size())
+                {
+                    std::printf("Uncompressed size mismatch\n");
+                    return FAILED_DECOMPRESSION;
+                }
+                buffer.writeFully(uncompressed.data(), uncompressed.size());
+                return DECOMPRESSION_OK;
+            }
+            catch (const std::exception &e)
+            {
+                std::printf("ZLB decompress failed: %s\n", e.what());
+                return FAILED_DECOMPRESSION;
+            }
         }
         else
         {
