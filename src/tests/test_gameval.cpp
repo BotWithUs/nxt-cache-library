@@ -22,6 +22,7 @@
 #include "network/Js5Archive.h"
 #include "network/Js5Cache.h"  // completes RSCache's Js5Socket member
 
+#include <bzlib.h>
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 #include <zlib.h>
@@ -32,6 +33,8 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -197,6 +200,55 @@ Bytes js5Container(const Bytes &payload)
     return out;
 }
 
+Bytes js5Compressed(uint8_t type, size_t unpackedSize, const Bytes &packed)
+{
+    Bytes out{type};
+    put32(out, static_cast<int>(packed.size()));
+    put32(out, static_cast<int>(unpackedSize));
+    append(out, packed);
+    return out;
+}
+
+Bytes js5Gzip(const Bytes &payload)
+{
+    z_stream stream{};
+    constexpr int kGzipWindowBits = 15 + 16;
+    if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, kGzipWindowBits, 8,
+                     Z_DEFAULT_STRATEGY) != Z_OK)
+    {
+        throw std::runtime_error("deflateInit2 failed");
+    }
+    Bytes packed(deflateBound(&stream, static_cast<uLong>(payload.size())));
+    stream.next_in = const_cast<Bytef *>(payload.data());
+    stream.avail_in = static_cast<uInt>(payload.size());
+    stream.next_out = packed.data();
+    stream.avail_out = static_cast<uInt>(packed.size());
+    const int rc = deflate(&stream, Z_FINISH);
+    packed.resize(stream.total_out);
+    deflateEnd(&stream);
+    if (rc != Z_STREAM_END)
+    {
+        throw std::runtime_error("gzip compress failed");
+    }
+    return js5Compressed(2, payload.size(), packed);
+}
+
+Bytes js5Bzip2(const Bytes &payload)
+{
+    Bytes source = payload;
+    Bytes packed(payload.size() + payload.size() / 100 + 600);  // libbz2's documented bound
+    unsigned int packedSize = static_cast<unsigned int>(packed.size());
+    if (BZ2_bzBuffToBuffCompress(reinterpret_cast<char *>(packed.data()), &packedSize,
+                                 reinterpret_cast<char *>(source.data()),
+                                 static_cast<unsigned int>(source.size()), 8, 0, 0) != BZ_OK)
+    {
+        throw std::runtime_error("bzip2 compress failed");
+    }
+    packed.resize(packedSize);
+    packed.erase(packed.begin(), packed.begin() + 4);  // JS5 drops the "BZh8" header
+    return js5Compressed(1, payload.size(), packed);
+}
+
 Bytes zlbContainer(const Bytes &payload)
 {
     uLongf packedSize = compressBound(static_cast<uLong>(payload.size()));
@@ -217,7 +269,7 @@ struct SynthArchive
 {
     int id;
     std::vector<int> fileIds;
-    Bytes container;
+    Bytes container;  // empty: listed in the reference table, but no data stored
 };
 
 // A format 6 reference table with no optional fields. Archives must be in id order.
@@ -304,7 +356,10 @@ struct SynthCache
         insertBlob(raw, "cache_index", indexId, js5Container(referenceTable(archives)));
         for (const SynthArchive &a : archives)
         {
-            insertBlob(raw, "cache", a.id, a.container);
+            if (!a.container.empty())
+            {
+                insertBlob(raw, "cache", a.id, a.container);
+            }
         }
     }
 };
@@ -352,6 +407,8 @@ void testArchiveLayouts()
             {0, kFileIds, js5Container(networkLayout(files, 1))},
             {1, kFileIds, js5Container(networkLayout(files, 3))},
             {2, kFileIds, zlbContainer(localLayout(files))},
+            {3, kFileIds, js5Gzip(networkLayout(files, 3))},
+            {4, kFileIds, js5Bzip2(networkLayout(files, 3))},
             {5, {0}, js5Container(files[0])},
             {6, {0}, zlbContainer(files[0])},
         });
@@ -366,6 +423,8 @@ void testArchiveLayouts()
         expect(0, files, "JS5 container, network layout, 1 chunk");
         expect(1, files, "JS5 container, network layout, 3 chunks");
         expect(2, files, "ZLB container, local layout");
+        expect(3, files, "JS5 gzip container, network layout");
+        expect(4, files, "JS5 bzip2 container, network layout");
         expect(5, {files[0]}, "JS5 container, single file");
         expect(6, {files[0]}, "ZLB container, single file");
     }
@@ -396,6 +455,7 @@ void testBadFooters()
         {"more chunks than the footer holds", withFooter({4, 0}, 200)},
         {"zero chunks", withFooter({4, 0}, 0)},
         {"chunk count only", Bytes{1}},
+        {"chunk count zero and nothing else", Bytes{0}},
         {"empty payload", Bytes{}},
     };
     const SynthCache synth;
@@ -457,43 +517,99 @@ Bytes nameTable(const std::vector<std::string> &names)
     return out;
 }
 
-// Builds the names of a mirror-shaped cache with one clan var and three clan varbits.
-// Returns the bit check's verdict, or the error.
-std::string buildSynthNames(const std::vector<int> &varbitDomains)
+// Index 2 archive 69 holding one config per entry of `domains`, but listed with
+// `listedCount` files.
+SynthArchive varbitArchive(const std::vector<int> &domains, int listedCount)
 {
-    std::vector<Bytes> varbits;
-    std::vector<int> varbitIds;
-    for (int domain : varbitDomains)
+    std::vector<Bytes> configs;
+    for (int domain : domains)
     {
-        varbitIds.push_back(static_cast<int>(varbitIds.size()));
-        varbits.push_back(varbitConfig(domain));
+        configs.push_back(varbitConfig(domain));
     }
+    SynthArchive out{69, {}, js5Container(networkLayout(configs, 1))};
+    for (int id = 0; id < listedCount; id++)
+    {
+        out.fileIds.push_back(id);
+    }
+    return out;
+}
+
+struct SynthNameBuild
+{
+    std::string verdict;           // the bit check's verdict, or the error
+    bool isOldOutputKept = false;  // the database that was there before is untouched
+};
+
+// Builds the names of a mirror-shaped cache with one clan var and three clan varbits, over
+// an existing output file. An empty `configArchives` means a cache without index 2.
+SynthNameBuild buildSynthNames(const std::vector<SynthArchive> &configArchives)
+{
     const SynthCache synth;
-    synth.writeIndex(2, {{69, varbitIds, js5Container(networkLayout(varbits, 1))}});
+    if (!configArchives.empty())
+    {
+        synth.writeIndex(2, configArchives);
+    }
     synth.writeIndex(67, {{55, {0}, js5Container(nameTable({"VAR_A", "_BIT_0", "_BIT_1",
                                                             "_BIT_2"}))}});
+    const std::filesystem::path outFile = synth.dir / "names.sqlite";
+    const std::string oldContent = "the previous database";
+    std::ofstream(outFile, std::ios::binary) << oldContent;
+
+    SynthNameBuild out;
     RSCache cache(synth.dir.string());
     try
     {
-        const nxt::GameValDbResult r = nxt::buildGameValDb(cache, synth.dir / "names.sqlite", {});
-        return std::to_string(r.rows) + " rows, " + r.bitTableCheck;
+        const nxt::GameValDbResult r = nxt::buildGameValDb(cache, outFile, {});
+        out.verdict = std::to_string(r.rows) + " rows, " + r.bitTableCheck;
     }
     catch (const std::exception &e)
     {
-        return std::string("error: ") + e.what();
+        out.verdict = std::string("error: ") + e.what();
     }
+    std::ifstream in(outFile, std::ios::binary);
+    const std::string content{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    out.isOldOutputKept =
+        content == oldContent && !std::filesystem::exists(synth.dir / "names.sqlite.partial");
+    return out;
 }
 
 void testMirrorNameBuild()
 {
     std::printf("Name build on a mirror-shaped cache (synthetic)\n");
     constexpr int kClan = 6;
-    const std::string good = buildSynthNames({kClan, kClan, kClan});
-    check(good == "4 rows, verified: 3 bits are varbits of their table's domain",
-          "names build with the bit check verified (got: " + good + ")");
-    const std::string bad = buildSynthNames({kClan, 0, kClan});
-    check(bad.starts_with("error: varbit_clan: 1 of 3 bits are varbits of another domain"),
-          "a varbit of another domain is still refused (got: " + bad + ")");
+    const auto expectBuilt = [](const std::vector<SynthArchive> &configs,
+                                const std::string &verdict, const std::string &what)
+    {
+        const SynthNameBuild r = buildSynthNames(configs);
+        check(r.verdict.starts_with(verdict) && !r.isOldOutputKept,
+              what + " (got: " + r.verdict + ")");
+    };
+    const auto expectRefused = [](const std::vector<SynthArchive> &configs,
+                                  const std::string &error, const std::string &what)
+    {
+        const SynthNameBuild r = buildSynthNames(configs);
+        check(r.verdict.starts_with("error: " + error) && r.isOldOutputKept,
+              what + ": refused, old output kept (got: " + r.verdict + ")");
+    };
+
+    expectBuilt({varbitArchive({kClan, kClan, kClan}, 3)},
+                "4 rows, verified: 3 bits are varbits of their table's domain",
+                "names build with the bit check verified");
+    expectBuilt({{1, {0}, js5Container(Bytes{7})}}, "4 rows, skipped: no varbit configs",
+                "index 2 without the varbit archive builds, check skipped");
+    expectBuilt({}, "4 rows, skipped: no varbit configs", "no index 2 builds, check skipped");
+
+    expectRefused({varbitArchive({kClan, 0, kClan}, 3)},
+                  "varbit_clan: 1 of 3 bits are varbits of another domain",
+                  "a varbit of another domain");
+    const std::string unreadable =
+        "varbit configs (index 2 archive 69) are listed but missing or unreadable";
+    expectRefused({varbitArchive({kClan, kClan, kClan, kClan}, 3)}, unreadable,
+                  "varbit archive with one more file than listed");
+    expectRefused({{69, {0, 1, 2}, {}}}, unreadable, "varbit archive listed but not stored");
+    expectRefused({{69, {0, 1, 2}, js5Container(networkLayout(std::vector<Bytes>(3), 1))}},
+                  "varbit configs (index 2 archive 69) are listed but all empty",
+                  "varbit archive with only empty files");
 }
 
 // ---- C ABI on the local cache ----------------------------------------------

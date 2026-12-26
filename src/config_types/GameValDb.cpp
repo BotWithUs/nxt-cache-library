@@ -128,7 +128,9 @@ std::vector<EtypeTable> collectTables(CacheSource &cache, GameValDbResult &resul
     return tables;
 }
 
-// varbit id -> domainType from index 2 archive 69; empty if the cache lacks it.
+// varbit id -> domainType from index 2 archive 69; empty only if the cache does not
+// list that archive. Throws when it is listed but gives no configs (its data is missing,
+// was refused or is empty), so that names nobody could check are not written.
 std::unordered_map<int, int> readVarbitDomains(CacheSource &cache)
 {
     std::unordered_map<int, int> out;
@@ -136,6 +138,11 @@ std::unordered_map<int, int> readVarbitDomains(CacheSource &cache)
     if (archive.id == -1)
     {
         return out;
+    }
+    if (!archive.loaded)
+    {
+        throw std::runtime_error("varbit configs (index 2 archive 69) are listed but missing or "
+                                 "unreadable, so the bit tables cannot be checked");
     }
     for (int fid : archive.fileIds)
     {
@@ -148,6 +155,11 @@ std::unordered_map<int, int> readVarbitDomains(CacheSource &cache)
         varbit.id = fid;
         varbit.decode(buffer);
         out[fid] = varbit.domainType;
+    }
+    if (out.empty())
+    {
+        throw std::runtime_error("varbit configs (index 2 archive 69) are listed but all empty, "
+                                 "so the bit tables cannot be checked");
     }
     return out;
 }
