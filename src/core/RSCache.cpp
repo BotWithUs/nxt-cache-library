@@ -76,9 +76,7 @@ Index &RSCache::index(int id)
 
 FileHeader &RSCache::file(int indexId, int archiveId, int fileId)
 {
-    auto &idx = RSCache::index(indexId);
-    auto &archive = idx.archive(archiveId);
-    return archive.file(fileId);
+    return RSCache::archive(indexId, archiveId).file(fileId);
 }
 
 std::vector<int> RSCache::archiveIds(int indexId)
@@ -88,7 +86,14 @@ std::vector<int> RSCache::archiveIds(int indexId)
 
 Archive &RSCache::archive(int indexId, int archiveId)
 {
-    return index(indexId).archive(archiveId);
+    Archive &archive = index(indexId).archive(archiveId);
+    if (archive.isDamaged)
+    {
+        // Returned as it is, it would read as an archive whose files do not exist.
+        throw std::runtime_error("index " + std::to_string(indexId) + " archive " +
+                                 std::to_string(archiveId) + " is damaged and cannot be decompressed");
+    }
+    return archive;
 }
 
 int RSCache::indexVersion(int indexId)

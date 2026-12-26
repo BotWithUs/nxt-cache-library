@@ -17,6 +17,9 @@ public:
     int compressedSize{};
     int uncompressedSize{};
     bool loaded = false;
+    // The last read found stored data that does not decompress. Stays false when
+    // nothing is stored for the archive.
+    bool isDamaged = false;
     char whirlpool[64]{};
     std::multiset<int> fileIds;
     std::map<int, FileHeader> files;
