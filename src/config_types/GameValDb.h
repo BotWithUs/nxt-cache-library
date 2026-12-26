@@ -88,8 +88,9 @@ std::vector<std::pair<std::string, std::string>> gameValSourceMeta(CacheSource &
 bool isGameValMetaKeyReserved(std::string_view key);
 
 // Decode every index-67 archive of `cache`, verify the bit-table split against
-// the varbit configs (index 2 archive 69) when the cache has them, and write
-// the database to `outFile`. `extraMeta` rows (source, cache, build, ...) are
+// the varbit configs (index 2 archive 69) when the cache lists them, and write
+// the database to `outFile`. Configs that are listed but missing or unreadable are
+// an error, not a skipped check. `extraMeta` rows (source, cache, build, ...) are
 // added to meta beside schema_version/built/groups/rows/bit_table_check.
 //
 // All-or-nothing: the file is written beside `outFile` and renamed over it only

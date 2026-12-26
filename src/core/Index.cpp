@@ -11,6 +11,34 @@
 #include <utility>
 #include <vector>
 
+namespace
+{
+
+bool isZlbContainer(const RSBuffer &buffer)
+{
+    return buffer.canRead(4) &&
+           std::memcmp(buffer.buffer + buffer.readPosition, "ZLB\x01", 4) == 0;
+}
+
+// Splits a decompressed multi-file archive that is in the JS5 network layout.
+char decodeNetworkLayout(Archive &archive, const RSBuffer &buffer)
+{
+    try
+    {
+        const std::vector<uint8_t> payload(buffer.buffer, buffer.buffer + buffer.writePosition);
+        const std::vector<int> subIds(archive.fileIds.begin(), archive.fileIds.end());
+        js5::unpackNetworkArchive(payload, subIds, archive);
+        return 0;
+    }
+    catch (const std::exception &e)
+    {
+        std::printf("Archive %d: %s\n", archive.id, e.what());
+        return ARCHIVE_BAD_BUFFER;
+    }
+}
+
+}  // namespace
+
 Index::Index(int id, const std::string &file, FallbackFn fallback)
     : id(id), fallback_(std::move(fallback))
 {
@@ -372,10 +400,20 @@ char Index::decompress(RSBuffer &buffer)
 
 char Index::decodeArchiveBlob(Archive &archive, RSBuffer &buffer)
 {
+    // The container decides the layout of a multi-file archive. The game re-packs
+    // each one as ZLB with an offset table in front; a JS5 container, as the mirror
+    // tool stores it, still holds the network layout. The payload cannot tell them
+    // apart: network file data may also start with byte 1. Look before decompress()
+    // replaces the container.
+    const bool isZlb = isZlbContainer(buffer);
     auto err = Index::decompress(buffer);
     if (err != DECOMPRESSION_OK)
     {
         return err;
+    }
+    if (!isZlb && archive.fileIds.size() > 1)
+    {
+        return decodeNetworkLayout(archive, buffer);
     }
     if (archive.fileIds.size() == 1)
     {

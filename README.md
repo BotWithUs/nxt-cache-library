@@ -153,7 +153,8 @@ Pulls the full cache over the JS5 protocol into local `js5-<N>.jcache` sqlite
 files. Every blob is stored as the **raw JS5 container exactly as it arrived** —
 never decompressed or re-packed — so the result reproduces the source
 byte-for-byte. Resumable (archives already present are skipped), retries through
-network hiccups, and commits in per-index transactions.
+network hiccups, and commits in per-index transactions. The library and the
+dumper read a mirrored cache as well as the game's own.
 
 ```sh
 nxtcache-mirror --out ./cache

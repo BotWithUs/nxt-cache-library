@@ -19,7 +19,8 @@ namespace js5 {
 // Per-file size = sum of deltas across chunks for that fileindex.
 // The single-file (subCount <= 1) case is special-cased: whole payload is the file.
 //
-// Throws std::runtime_error on malformed payload.
+// Throws std::runtime_error on a malformed payload, including one whose sizes are
+// negative or do not add up to the data before them; `out` is then unchanged.
 void unpackNetworkArchive(const std::vector<uint8_t> &payload,
                           const std::vector<int> &subIds,
                           Archive &out);
