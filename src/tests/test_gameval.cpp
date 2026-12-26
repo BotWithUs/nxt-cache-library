@@ -10,26 +10,34 @@
 // 77 js5-67.jcache absent (SKIP; ctest reports it as skipped, never as passed).
 // A js5-67.jcache that is present but unreadable, truncated or wrong is a FAIL.
 //
-// --offline runs the bit-table split on synthetic tables (no cache needed).
+// --offline needs no cache: it runs the bit-table split on synthetic tables, and
+// reads tiny caches written to the temp directory, in the game's own archive layout
+// and in the network layout that nxtcache-mirror stores.
 
 #include "c_api/nxtcache_c.h"
 #include "config_types/GameVal.h"
 #include "config_types/GameValDb.h"
 #include "config_types/Types.h"
 #include "core/RSCache.h"
+#include "network/Js5Archive.h"
 #include "network/Js5Cache.h"  // completes RSCache's Js5Socket member
 
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
+#include <zlib.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -115,6 +123,377 @@ void testSplitOffline()
               nxt::gameValEtype("loc") == "loc",
           "etype renames: obj -> item, var_player -> varp, others identity");
     check(nxt::gameValGroupName(29) == "mapelement", "archive 29 is mapelement");
+}
+
+// ---- offline: synthetic caches ----------------------------------------------
+
+using Bytes = std::vector<uint8_t>;
+
+void put16(Bytes &out, int v)
+{
+    out.push_back(static_cast<uint8_t>(v >> 8));
+    out.push_back(static_cast<uint8_t>(v));
+}
+
+void put32(Bytes &out, int v)
+{
+    put16(out, v >> 16);
+    put16(out, v);
+}
+
+void append(Bytes &out, const Bytes &tail)
+{
+    out.insert(out.end(), tail.begin(), tail.end());
+}
+
+// What the server sends: file data chunk by chunk, each chunk's sizes as deltas, then
+// the chunk count. Every file is spread evenly over the chunks, the last taking the rest.
+Bytes networkLayout(const std::vector<Bytes> &files, int chunks)
+{
+    Bytes data;
+    Bytes footer;
+    for (int c = 0; c < chunks; c++)
+    {
+        int previous = 0;
+        for (const Bytes &file : files)
+        {
+            const size_t part = file.size() / chunks;
+            const size_t begin = part * c;
+            const size_t end = c == chunks - 1 ? file.size() : begin + part;
+            data.insert(data.end(), file.begin() + begin, file.begin() + end);
+            const int size = static_cast<int>(end - begin);
+            put32(footer, size - previous);
+            previous = size;
+        }
+    }
+    append(data, footer);
+    data.push_back(static_cast<uint8_t>(chunks));
+    return data;
+}
+
+// What the game stores: byte 1, an offset per file plus the end offset, then the files.
+Bytes localLayout(const std::vector<Bytes> &files)
+{
+    Bytes out{1};
+    int offset = 1 + 4 * (static_cast<int>(files.size()) + 1);
+    for (const Bytes &file : files)
+    {
+        put32(out, offset);
+        offset += static_cast<int>(file.size());
+    }
+    put32(out, offset);
+    for (const Bytes &file : files)
+    {
+        append(out, file);
+    }
+    return out;
+}
+
+Bytes js5Container(const Bytes &payload)
+{
+    Bytes out{0};  // type 0: stored uncompressed
+    put32(out, static_cast<int>(payload.size()));
+    append(out, payload);
+    return out;
+}
+
+Bytes zlbContainer(const Bytes &payload)
+{
+    uLongf packedSize = compressBound(static_cast<uLong>(payload.size()));
+    Bytes packed(packedSize);
+    if (compress(packed.data(), &packedSize, payload.data(),
+                 static_cast<uLong>(payload.size())) != Z_OK)
+    {
+        throw std::runtime_error("zlib compress failed");
+    }
+    packed.resize(packedSize);
+    Bytes out{'Z', 'L', 'B', 1};
+    put32(out, static_cast<int>(payload.size()));
+    append(out, packed);
+    return out;
+}
+
+struct SynthArchive
+{
+    int id;
+    std::vector<int> fileIds;
+    Bytes container;
+};
+
+// A format 6 reference table with no optional fields. Archives must be in id order.
+Bytes referenceTable(const std::vector<SynthArchive> &archives)
+{
+    Bytes out{6};
+    put32(out, 1);     // index version
+    out.push_back(0);  // no names, whirlpools, sizes or hashes
+    put16(out, static_cast<int>(archives.size()));
+    int previous = 0;
+    for (const SynthArchive &a : archives)
+    {
+        put16(out, a.id - previous);
+        previous = a.id;
+    }
+    for (size_t i = 0; i < archives.size() * 2; i++)
+    {
+        put32(out, 0);  // every crc, then every version
+    }
+    for (const SynthArchive &a : archives)
+    {
+        put16(out, static_cast<int>(a.fileIds.size()));
+    }
+    for (const SynthArchive &a : archives)
+    {
+        previous = 0;
+        for (int fileId : a.fileIds)
+        {
+            put16(out, fileId - previous);
+            previous = fileId;
+        }
+    }
+    return out;
+}
+
+void insertBlob(sqlite3 *db, const std::string &table, int key, const Bytes &blob)
+{
+    sqlite3_stmt *stmt = nullptr;
+    const std::string sql = "INSERT INTO " + table + " (key, data) VALUES (?, ?)";
+    bool isOk = sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) == SQLITE_OK;
+    if (isOk)
+    {
+        sqlite3_bind_int(stmt, 1, key);
+        sqlite3_bind_blob(stmt, 2, blob.data(), static_cast<int>(blob.size()), SQLITE_TRANSIENT);
+        isOk = sqlite3_step(stmt) == SQLITE_DONE;
+    }
+    sqlite3_finalize(stmt);
+    if (!isOk)
+    {
+        throw std::runtime_error(std::string("synthetic cache: ") + sqlite3_errmsg(db));
+    }
+}
+
+// A cache directory in the temp directory, deleted with the object. Declare it before
+// the RSCache that reads it, so that the files are closed first.
+struct SynthCache
+{
+    std::filesystem::path dir = std::filesystem::temp_directory_path() /
+                                ("nxtcache-synth-" + std::to_string(std::random_device{}()));
+
+    SynthCache() { std::filesystem::create_directories(dir); }
+    SynthCache(const SynthCache &) = delete;
+    SynthCache &operator=(const SynthCache &) = delete;
+    ~SynthCache()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    void writeIndex(int indexId, const std::vector<SynthArchive> &archives) const
+    {
+        sqlite3 *raw = nullptr;
+        const std::string file = (dir / ("js5-" + std::to_string(indexId) + ".jcache")).string();
+        const int rc = sqlite3_open(file.c_str(), &raw);
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, &sqlite3_close);
+        if (rc != SQLITE_OK ||
+            sqlite3_exec(raw,
+                         "CREATE TABLE cache (key INTEGER PRIMARY KEY, data BLOB);"
+                         "CREATE TABLE cache_index (key INTEGER PRIMARY KEY, data BLOB);",
+                         nullptr, nullptr, nullptr) != SQLITE_OK)
+        {
+            throw std::runtime_error("synthetic cache: cannot create " + file);
+        }
+        insertBlob(raw, "cache_index", indexId, js5Container(referenceTable(archives)));
+        for (const SynthArchive &a : archives)
+        {
+            insertBlob(raw, "cache", a.id, a.container);
+        }
+    }
+};
+
+std::vector<Bytes> readFiles(Archive &archive)
+{
+    std::vector<Bytes> out;
+    for (int fileId : archive.fileIds)
+    {
+        const RSBuffer file = archive.readFile(fileId);
+        if (file.buffer == nullptr)
+        {
+            out.emplace_back();
+            continue;
+        }
+        // Offsets read from garbage can give a size far beyond the archive.
+        const char *end = archive.data.buffer + archive.data.capacity;
+        const size_t size = std::min(file.remaining(), static_cast<size_t>(end - file.buffer));
+        out.emplace_back(file.buffer, file.buffer + size);
+    }
+    return out;
+}
+
+const std::vector<int> kFileIds = {0, 3, 7, 8};
+
+// Four files, one of them empty, the first starting with `firstByte`.
+std::vector<Bytes> sampleFiles(uint8_t firstByte)
+{
+    Bytes first{firstByte};
+    for (int i = 0; i < 40; i++)
+    {
+        first.push_back(static_cast<uint8_t>(i));
+    }
+    return {first, {4}, {}, {5, 6, 7, 8, 9}};
+}
+
+void testArchiveLayouts()
+{
+    std::printf("Archive layouts (synthetic caches)\n");
+    for (uint8_t firstByte : {uint8_t{1}, uint8_t{9}})
+    {
+        const std::vector<Bytes> files = sampleFiles(firstByte);
+        const SynthCache synth;
+        synth.writeIndex(2, {
+            {0, kFileIds, js5Container(networkLayout(files, 1))},
+            {1, kFileIds, js5Container(networkLayout(files, 3))},
+            {2, kFileIds, zlbContainer(localLayout(files))},
+            {5, {0}, js5Container(files[0])},
+            {6, {0}, zlbContainer(files[0])},
+        });
+        RSCache cache(synth.dir.string());
+        const std::string suffix = ", first data byte " + std::to_string(firstByte);
+        const auto expect = [&](int archiveId, const std::vector<Bytes> &want,
+                                const std::string &what)
+        {
+            Archive &archive = cache.archive(2, archiveId);
+            check(archive.loaded && readFiles(archive) == want, what + suffix);
+        };
+        expect(0, files, "JS5 container, network layout, 1 chunk");
+        expect(1, files, "JS5 container, network layout, 3 chunks");
+        expect(2, files, "ZLB container, local layout");
+        expect(5, {files[0]}, "JS5 container, single file");
+        expect(6, {files[0]}, "ZLB container, single file");
+    }
+}
+
+// `data` (8 bytes starting with byte 1) with a hand-written footer for two files.
+Bytes withFooter(const std::vector<int> &deltas, int chunks)
+{
+    Bytes out{1, 0, 0, 0, 2, 0, 0, 0};
+    for (int delta : deltas)
+    {
+        put32(out, delta);
+    }
+    out.push_back(static_cast<uint8_t>(chunks));
+    return out;
+}
+
+void testBadFooters()
+{
+    std::printf("Bad network footers (synthetic caches)\n");
+    const std::vector<std::pair<std::string, Bytes>> cases = {
+        {"negative first size", withFooter({-4, 16}, 1)},
+        {"negative second size", withFooter({12, -16}, 1)},
+        {"negative size balanced by another chunk", withFooter({-4, 8, 4, -4}, 2)},
+        {"sizes beyond the data", withFooter({4, 1}, 1)},
+        {"sizes short of the data", withFooter({3, 0}, 1)},
+        {"huge sizes that wrap around 32 bits", withFooter({0x7FFFFFFF, 0x7FFFFFFF}, 1)},
+        {"more chunks than the footer holds", withFooter({4, 0}, 200)},
+        {"zero chunks", withFooter({4, 0}, 0)},
+        {"chunk count only", Bytes{1}},
+        {"empty payload", Bytes{}},
+    };
+    const SynthCache synth;
+    std::vector<SynthArchive> archives;
+    for (size_t i = 0; i < cases.size(); i++)
+    {
+        archives.push_back({static_cast<int>(i), {0, 1}, js5Container(cases[i].second)});
+    }
+    synth.writeIndex(2, archives);
+    RSCache cache(synth.dir.string());
+    for (size_t i = 0; i < cases.size(); i++)
+    {
+        Archive &archive = cache.archive(2, static_cast<int>(i));
+        const std::vector<Bytes> none(2);
+        check(!archive.loaded && archive.data.capacity == 0 && readFiles(archive) == none,
+              "refused through the cache, no file data: " + cases[i].first);
+
+        Archive direct(0);
+        direct.makeFile(0);
+        direct.makeFile(1);
+        direct.file(1).fileOffset = 2;
+        char before[] = "abc";
+        direct.data.writeFully(before, 3);
+        bool isRefused = false;
+        try
+        {
+            js5::unpackNetworkArchive(cases[i].second, {0, 1}, direct);
+        }
+        catch (const std::runtime_error &)
+        {
+            isRefused = true;
+        }
+        check(isRefused && readFiles(direct) == std::vector<Bytes>{{'a', 'b'}, {'c'}},
+              "unpackNetworkArchive throws, archive unchanged: " + cases[i].first);
+    }
+}
+
+// Opcode 1 (domain, var id), then the terminator. The leading 1 is the byte that made
+// the network layout pass for the local one.
+Bytes varbitConfig(int domain)
+{
+    return {1, static_cast<uint8_t>(domain), 0, 0, 0};
+}
+
+// A dense (format 1) name table.
+Bytes nameTable(const std::vector<std::string> &names)
+{
+    Bytes out;
+    put32(out, 1);
+    put32(out, static_cast<int>(names.size()));
+    Bytes blob;
+    for (const std::string &name : names)
+    {
+        put32(out, static_cast<int>(blob.size()));
+        blob.insert(blob.end(), name.begin(), name.end());
+        blob.push_back(0);
+    }
+    append(out, blob);
+    return out;
+}
+
+// Builds the names of a mirror-shaped cache with one clan var and three clan varbits.
+// Returns the bit check's verdict, or the error.
+std::string buildSynthNames(const std::vector<int> &varbitDomains)
+{
+    std::vector<Bytes> varbits;
+    std::vector<int> varbitIds;
+    for (int domain : varbitDomains)
+    {
+        varbitIds.push_back(static_cast<int>(varbitIds.size()));
+        varbits.push_back(varbitConfig(domain));
+    }
+    const SynthCache synth;
+    synth.writeIndex(2, {{69, varbitIds, js5Container(networkLayout(varbits, 1))}});
+    synth.writeIndex(67, {{55, {0}, js5Container(nameTable({"VAR_A", "_BIT_0", "_BIT_1",
+                                                            "_BIT_2"}))}});
+    RSCache cache(synth.dir.string());
+    try
+    {
+        const nxt::GameValDbResult r = nxt::buildGameValDb(cache, synth.dir / "names.sqlite", {});
+        return std::to_string(r.rows) + " rows, " + r.bitTableCheck;
+    }
+    catch (const std::exception &e)
+    {
+        return std::string("error: ") + e.what();
+    }
+}
+
+void testMirrorNameBuild()
+{
+    std::printf("Name build on a mirror-shaped cache (synthetic)\n");
+    constexpr int kClan = 6;
+    const std::string good = buildSynthNames({kClan, kClan, kClan});
+    check(good == "4 rows, verified: 3 bits are varbits of their table's domain",
+          "names build with the bit check verified (got: " + good + ")");
+    const std::string bad = buildSynthNames({kClan, 0, kClan});
+    check(bad.starts_with("error: varbit_clan: 1 of 3 bits are varbits of another domain"),
+          "a varbit of another domain is still refused (got: " + bad + ")");
 }
 
 // ---- C ABI on the local cache ----------------------------------------------
@@ -363,7 +742,12 @@ int main(int argc, char **argv)
 {
     if (argc > 1 && std::string(argv[1]) == "--offline")
     {
+        // Unbuffered: a reader that crashes on bad input must not take the results with it.
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
         testSplitOffline();
+        testArchiveLayouts();
+        testMirrorNameBuild();
+        testBadFooters();
         return finish();
     }
     const std::string path = cachePathFrom(argc, argv);
