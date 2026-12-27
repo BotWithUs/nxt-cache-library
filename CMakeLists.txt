@@ -535,6 +535,7 @@ if(NXTCACHE_BUILD_TESTS AND NXTCACHE_BUILD_DUMPER) # build-tests-with-dumper
 
 	set(CMKR_TARGET nxtcache-gameval-c-api-test)
 	enable_testing()
+	add_test(NAME gameval_c_api_offline COMMAND nxtcache-gameval-c-api-test $<TARGET_FILE:nxtcache-dumper> --offline)
 	add_test(NAME gameval_c_api COMMAND nxtcache-gameval-c-api-test $<TARGET_FILE:nxtcache-dumper>)
 	set_tests_properties(gameval_c_api PROPERTIES SKIP_RETURN_CODE 77)
 

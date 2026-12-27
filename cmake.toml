@@ -232,6 +232,8 @@ set_tests_properties(gameval PROPERTIES SKIP_RETURN_CODE 77)
 # and the absent-index-67 result need no cache; against a real cache the
 # export's DB must be row-identical to the dumper's --type gameval --sqlite.
 # Exit 77 (SKIPPED) only when the cache has no js5-67.jcache.
+# gameval_c_api_offline needs no cache at all: it also builds small synthetic
+# caches whose stored archive versions do or do not match index 67's table.
 [target.nxtcache-gameval-c-api-test]
 condition = "build-tests-with-dumper"
 type = "executable"
@@ -244,6 +246,7 @@ link-libraries = [
 compile-features = ["cxx_std_20"]
 cmake-after = """
 enable_testing()
+add_test(NAME gameval_c_api_offline COMMAND nxtcache-gameval-c-api-test $<TARGET_FILE:nxtcache-dumper> --offline)
 add_test(NAME gameval_c_api COMMAND nxtcache-gameval-c-api-test $<TARGET_FILE:nxtcache-dumper>)
 set_tests_properties(gameval_c_api PROPERTIES SKIP_RETURN_CODE 77)
 """
