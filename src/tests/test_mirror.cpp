@@ -299,12 +299,13 @@ public:
         CutShort,  // half of the file, then the connection is closed
     };
 
-    // Runs before the n-th request (from 1) is answered. It may change `serving` and
-    // `isRefusing`.
+    // Runs before the n-th request (from 1) is answered. It may change `serving`,
+    // `isRefusing` and `refusalsLeft`.
     using Hook = std::function<Reply(FakeJs5Server &, int number, FileKey file)>;
 
     const Version *serving;
     bool isRefusing = false;  // answers each handshake with "wrong version"
+    int refusalsLeft = 0;     // the same, for this many handshakes
 
     explicit FakeJs5Server(const Version &version, Hook hook = {}) : serving(&version), hook(std::move(hook))
     {
@@ -411,8 +412,10 @@ private:
         {
             return;
         }
-        sendAll(s, {static_cast<uint8_t>(isRefusing ? 6 : 0)});
-        if (isRefusing || !receive(s, in, 20))
+        const bool isRefused = isRefusing || refusalsLeft > 0;
+        refusalsLeft -= refusalsLeft > 0 ? 1 : 0;
+        sendAll(s, {static_cast<uint8_t>(isRefused ? 6 : 0)});
+        if (isRefused || !receive(s, in, 20))
         {
             return;
         }
@@ -422,7 +425,7 @@ private:
             log.push_back(file);
             const Reply reply = hook ? hook(*this, static_cast<int>(log.size()), file) : Reply::Full;
             const auto found = serving->served.find(file);
-            if (isRefusing || found == serving->served.end())
+            if (isRefusing || refusalsLeft > 0 || found == serving->served.end())
             {
                 return;
             }
@@ -586,6 +589,58 @@ void execute(const fs::path &file, const std::string &sql)
     }
 }
 
+Bytes readFile(const fs::path &file)
+{
+    std::ifstream in(file, std::ios::binary);
+    return Bytes(std::istreambuf_iterator<char>(in), {});
+}
+
+void writeFile(const fs::path &file, const Bytes &bytes)
+{
+    std::ofstream out(file, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+fs::path withSuffix(fs::path file, const char *suffix)
+{
+    file += suffix;
+    return file;
+}
+
+enum class KilledWhile
+{
+    Writing,     // changed pages are in the file, the transaction is still open
+    Committing,  // the commit has written the first page and nothing else
+};
+
+// Leaves the file as a process does that is killed during `sql`, with a pending journal.
+// `sql` must change more than fits in the small page cache.
+void leavePendingWrite(const fs::path &file, const std::string &sql, KilledWhile when)
+{
+    constexpr std::ptrdiff_t kPage = 4096;
+    const Bytes before = readFile(file);
+    sqlite3 *db = nullptr;
+    sqlite3_open(file.string().c_str(), &db);
+    const bool hasBegun =
+        sqlite3_exec(db, ("PRAGMA cache_size=5; BEGIN; " + sql).c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
+    const Bytes journal = readFile(withSuffix(file, "-journal"));
+    Bytes left = readFile(file);
+    if (when == KilledWhile::Committing)
+    {
+        sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
+        const Bytes after = readFile(file);
+        left = before;
+        std::copy(after.begin(), after.begin() + kPage, left.begin());
+    }
+    sqlite3_close(db);
+    writeFile(file, left);
+    writeFile(withSuffix(file, "-journal"), journal);
+    if (!hasBegun || journal.empty() || left == before)
+    {
+        throw std::runtime_error("test setup: no pending write in " + file.string());
+    }
+}
+
 // Every row of `table`. Also rolls back what a killed run left half written.
 std::map<int, Bytes> rows(const fs::path &file, const std::string &table)
 {
@@ -724,8 +779,7 @@ std::map<std::string, Bytes> snapshot(const fs::path &dir)
     std::map<std::string, Bytes> out;
     for (const auto &entry : fs::directory_iterator(dir))
     {
-        std::ifstream in(entry.path(), std::ios::binary);
-        out[entry.path().filename().string()] = Bytes(std::istreambuf_iterator<char>(in), {});
+        out[entry.path().filename().string()] = readFile(entry.path());
     }
     return out;
 }
@@ -897,6 +951,15 @@ void someIndicesOnly()
     checkIndexIs(dir.path, 2, versionA(), "left out");
     check(outcome.stats.otherVersions == std::vector<int>{2}, "index 2 is reported as another version");
     check(outcome.output.find("another version than index 2.") != std::string::npos, "the output names index 2");
+
+    Content content = contentA();
+    content[2][0] = {"changed"};
+    content[5][0] = {"changed"};
+    content[8][0] = {"new index"};
+    const Version versionC = makeVersion(400, content);
+    const FakeJs5Server serverC(versionC);
+    check(mirror(serverC, dir.path, {8}).stats.otherVersions == std::vector<int>{2, 5},
+          "with only index 8 mirrored, both others are reported");
 }
 
 // `number`: 1 is the master table, 2 the first reference table.
@@ -952,14 +1015,158 @@ void serverRefusesForGood()
     checkIndexIs(dir.path, 2, versionBig(), "resumed");
 }
 
+// Failures of single archives, and outages that end, leave the rest of the run alone.
+void failuresThatDoNotStop()
+{
+    std::printf(" the server does not have 25 archives in a row\n");
+    {
+        const TempDir dir("lacks");
+        Version lacking = versionBig();
+        for (int id = 100; id < 125; id++)
+        {
+            lacking.served.erase({2, id});
+        }
+        const FakeJs5Server server(lacking);
+        const Outcome outcome = mirror(server, dir.path, {2});
+        checkSaysRerun(outcome, true, "the run");
+        check(outcome.stats.failed == 25 && outcome.stats.downloaded == kBigArchives - 25,
+              "25 archives failed, all others are stored");
+    }
+    std::printf(" two outages of 15 archives each\n");
+    {
+        const TempDir dir("outages");
+        // The archive that is cut off uses up 5 more attempts, each one after it 6.
+        const FakeJs5Server server(versionBig(),
+                                   [](FakeJs5Server &self, int number, FileKey)
+                                   {
+                                       self.refusalsLeft = number == 100 || number == 300 ? 5 + 15 * 6 : 0;
+                                       return Reply::Full;
+                                   });
+        const Outcome outcome = mirror(server, dir.path, {2});
+        checkSaysRerun(outcome, true, "the run");
+        check(outcome.stats.failed == 32 && outcome.stats.downloaded == kBigArchives - 32,
+              "32 archives failed, all others are stored");
+    }
+}
+
+// sqlite refuses one statement of the update. All of it must be undone.
+void sqliteCallFails()
+{
+    for (const std::string statement : {"DELETE ON cache", "INSERT ON cache_index", "INSERT ON cache"})
+    {
+        const TempDir dir("sqlite");
+        mirrorAll(versionA(), dir.path);
+        execute(indexFile(dir.path, 2),
+                "CREATE TRIGGER refuse BEFORE " + statement + " BEGIN SELECT RAISE(ABORT, 'refused by the test'); END");
+        const FakeJs5Server server(versionB());
+        const Outcome outcome = mirror(server, dir.path);
+        check(outcome.error.find("refused by the test") != std::string::npos,
+              "no " + statement + ": the run fails: " + outcome.error);
+        checkInvariant(dir.path, "no " + statement);
+        execute(indexFile(dir.path, 2), "DROP TRIGGER refuse");
+        rerunReaches(dir.path, versionB());
+    }
+}
+
+const std::string kGameColumns = "(KEY INTEGER PRIMARY KEY,DATA BLOB,VERSION INTEGER,CRC INTEGER)";
+
+void createGameFile(const fs::path &file)
+{
+    execute(file, "CREATE TABLE cache" + kGameColumns + "; CREATE TABLE cache_index" + kGameColumns +
+                      "; INSERT INTO cache VALUES(0, x'5A4C4201', 1, 2)"
+                      "; INSERT INTO cache_index VALUES(1, x'5A4C4201', 1, 2)");
+}
+
+void checkRefused(const fs::path &dir, const std::string &what)
+{
+    const auto before = snapshot(dir);
+    const FakeJs5Server server(versionA());
+    const Outcome outcome = mirror(server, dir);
+    check(outcome.error.find("refusing") != std::string::npos, what + ": " + outcome.error);
+    check(snapshot(dir) == before, what + ": every file is unchanged, byte for byte, and none is added");
+    check(server.connectionCount() == 0, what + ": the server was not contacted");
+}
+
+const std::string kBigWrite = "UPDATE cache SET data = zeroblob(200000);"
+                              "INSERT INTO cache(key, data) VALUES(1001, randomblob(200000))";
+
+void pendingGameFileIsRefused()
+{
+    for (KilledWhile when : {KilledWhile::Writing, KilledWhile::Committing})
+    {
+        const std::string what = when == KilledWhile::Writing ? "killed while writing" : "killed while committing";
+        const TempDir dir("pending %41 #1");
+        const fs::path file = indexFile(dir.path, 5);
+        createGameFile(file);
+        const Bytes committed = readFile(file);
+        leavePendingWrite(file, kBigWrite, when);
+        checkRefused(dir.path, what);
+        // Shows that the journal was a real one: sqlite undoes the write when it reads.
+        rows(file, "cache");
+        check(readFile(file) == committed && !fs::exists(withSuffix(file, "-journal")),
+              what + ": opened with sqlite, the same file is rolled back");
+    }
+}
+
+void pendingOwnFileIsResumed()
+{
+    for (KilledWhile when : {KilledWhile::Writing, KilledWhile::Committing})
+    {
+        std::printf(" killed while %s\n", when == KilledWhile::Writing ? "writing" : "committing");
+        const TempDir dir("pending-own");
+        mirrorAll(versionA(), dir.path);
+        leavePendingWrite(indexFile(dir.path, 2), kBigWrite, when);
+        rerunReaches(dir.path, versionB());
+    }
+    std::printf(" killed before the first table was there\n");
+    const TempDir dir("pending-empty");
+    writeFile(indexFile(dir.path, 2), {});
+    rerunReaches(dir.path, versionB());
+}
+
+void otherFormsOfForeignFiles()
+{
+    {
+        const TempDir dir("upper");
+        createGameFile(dir.path / "JS5-5.JCACHE");
+        checkRefused(dir.path, "upper case name");
+    }
+    {
+        const TempDir dir("text");
+        writeFile(indexFile(dir.path, 5), Bytes(5000, 'x'));
+        checkRefused(dir.path, "not a database");
+    }
+    {
+        // The tables are only in the write-ahead log while the database is open.
+        const TempDir source("wal-source");
+        const TempDir dir("wal");
+        const fs::path file = indexFile(source.path, 5);
+        sqlite3 *db = nullptr;
+        sqlite3_open(file.string().c_str(), &db);
+        sqlite3_exec(db, ("PRAGMA journal_mode=WAL; CREATE TABLE cache" + kGameColumns).c_str(), nullptr, nullptr,
+                     nullptr);
+        writeFile(indexFile(dir.path, 5), readFile(file));
+        writeFile(withSuffix(indexFile(dir.path, 5), "-wal"), readFile(withSuffix(file, "-wal")));
+        sqlite3_close(db);
+        checkRefused(dir.path, "write-ahead log");
+    }
+}
+
+void unrelatedFilesAreIgnored()
+{
+    const TempDir dir("names");
+    const fs::path unrelated = dir.path / fs::path(u8"\u65e5\u672c\u8a9e.txt");
+    writeFile(unrelated, {1, 2, 3});
+    writeFile(dir.path / "notes.jcache", {1, 2, 3});
+    rerunReaches(dir.path, versionA());
+    check(readFile(unrelated) == Bytes{1, 2, 3}, "the file with a Japanese name is still there");
+}
+
 void gameCacheIsRefused()
 {
     const TempDir dir("game");
-    const std::string columns = "(KEY INTEGER PRIMARY KEY,DATA BLOB,VERSION INTEGER,CRC INTEGER)";
     execute(indexFile(dir.path, 0), "");
-    execute(indexFile(dir.path, 5), "CREATE TABLE cache" + columns + "; CREATE TABLE cache_index" + columns +
-                                        "; INSERT INTO cache VALUES(0, x'5A4C4201', 1, 2)"
-                                        "; INSERT INTO cache_index VALUES(1, x'5A4C4201', 1, 2)");
+    createGameFile(indexFile(dir.path, 5));
     const auto before = snapshot(dir.path);
     const FakeJs5Server server(versionA());
     // Index 2 has no file there and index 0 an empty one: neither may be written either.
@@ -1122,7 +1329,13 @@ constexpr Case kCases[] = {
     {"network failure", networkFailures},
     {"damaged table from the server", damagedTable},
     {"server refuses for good", serverRefusesForGood},
+    {"failures that do not stop a run", failuresThatDoNotStop},
+    {"a sqlite call fails", sqliteCallFails},
     {"the game's own cache as target", gameCacheIsRefused},
+    {"the game's own cache with a pending journal", pendingGameFileIsRefused},
+    {"own cache with a pending journal", pendingOwnFileIsResumed},
+    {"other forms of foreign files", otherFormsOfForeignFiles},
+    {"unrelated files in the folder", unrelatedFilesAreIgnored},
     {"killed at every write", killedAtEveryWrite},
     {"killed between two commits", killedBetweenCommits},
 };

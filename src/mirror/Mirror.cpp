@@ -7,15 +7,20 @@
 #include <sqlite3.h>
 #include <zlib.h>
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -27,6 +32,11 @@ constexpr int kMaxRetries = 5;           // getFile attempts before a file is ab
 constexpr int kCommitBatch = 500;        // archive inserts per BEGIN/COMMIT window
 constexpr int kProgressEvery = 250;      // log progress every N processed archives
 constexpr int kMaxUnreachable = 20;      // archives in a row without a connection before the run stops
+constexpr size_t kMaxPageSize = 65536;   // of a sqlite file
+
+// sqlite stores these texts as they are, and the guard recognises our files by them.
+constexpr std::string_view kCacheTable = "cache (key INTEGER PRIMARY KEY, data BLOB)";
+constexpr std::string_view kCacheIndexTable = "cache_index (key INTEGER PRIMARY KEY, data BLOB)";
 
 // --- sqlite helpers ---------------------------------------------------------
 
@@ -49,8 +59,9 @@ struct StatementFinalizer
 using DbOwner = std::unique_ptr<sqlite3, DbCloser>;
 using StatementOwner = std::unique_ptr<sqlite3_stmt, StatementFinalizer>;
 
-// `extraFlags` is SQLITE_OPEN_CREATE, or 0 for a file that must exist. Never read-only:
-// that could not read a file whose last run was killed while it wrote.
+// `extraFlags` is SQLITE_OPEN_CREATE, or 0 for a file that must exist. After a run was
+// killed while it wrote, the first access undoes the unfinished write, so this is only for
+// files that refuseForeignCache has let through.
 DbOwner openDb(const std::filesystem::path &path, int extraFlags)
 {
     sqlite3 *raw = nullptr;
@@ -85,21 +96,21 @@ bool stepRow(sqlite3 *db, const StatementOwner &stmt)
     return rc == SQLITE_ROW;
 }
 
-void execSql(sqlite3 *db, const char *sql)
+void execSql(sqlite3 *db, const std::string &sql)
 {
     char *err = nullptr;
-    if (sqlite3_exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK)
+    if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &err) != SQLITE_OK)
     {
         std::string msg = err ? err : "unknown error";
         sqlite3_free(err);
-        throw std::runtime_error("sqlite exec failed (" + std::string(sql) + "): " + msg);
+        throw std::runtime_error("sqlite exec failed (" + sql + "): " + msg);
     }
 }
 
 void ensureSchema(sqlite3 *db)
 {
-    execSql(db, "CREATE TABLE IF NOT EXISTS cache (key INTEGER PRIMARY KEY, data BLOB)");
-    execSql(db, "CREATE TABLE IF NOT EXISTS cache_index (key INTEGER PRIMARY KEY, data BLOB)");
+    execSql(db, "CREATE TABLE IF NOT EXISTS " + std::string(kCacheTable));
+    execSql(db, "CREATE TABLE IF NOT EXISTS " + std::string(kCacheIndexTable));
     // Default rollback journal (crash-safe) with relaxed fsync for throughput.
     execSql(db, "PRAGMA synchronous=NORMAL");
 }
@@ -129,40 +140,84 @@ void storeBlob(sqlite3 *db, const char *table, int key, const std::vector<uint8_
 
 // --- target guard -----------------------------------------------------------
 
-// The columns of `table` in lower case and separated by commas, empty if there is no such table.
-std::string columnsOf(sqlite3 *db, const std::string &table)
+// The file name in lower case, for comparison and messages. Characters outside ASCII
+// become '?': converting them to the system's code page can fail.
+std::string plainName(const std::filesystem::path &path)
 {
-    const StatementOwner stmt =
-        prepare(db, "SELECT lower(group_concat(name, ',')) FROM pragma_table_info('" + table + "')");
-    stepRow(db, stmt);
-    const unsigned char *text = sqlite3_column_text(stmt.get(), 0);
-    return text ? reinterpret_cast<const char *>(text) : "";
+    const std::filesystem::path file = path.filename();
+    std::string name;
+    for (const auto c : file.native())
+    {
+        const bool isAscii = c >= 0 && c < 128;
+        name += isAscii ? static_cast<char>(std::tolower(static_cast<int>(c))) : '?';
+    }
+    return name;
+}
+
+// Why the sqlite file at `path` cannot be one of ours, empty if it can. sqlite itself must
+// not open it: that writes to a file with a pending journal, and with recovery turned off it
+// calls our own file malformed after a run was killed in the middle of a commit. The first
+// page is never half new: it holds the text of each CREATE TABLE before and after.
+std::string findForeignContent(const std::filesystem::path &path)
+{
+    std::filesystem::path wal = path;
+    wal += "-wal";
+    std::error_code noWal;
+    if (std::filesystem::file_size(wal, noWal) > 0 && !noWal)
+    {
+        return "it has a write-ahead log, which this tool never uses";
+    }
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+    {
+        return "it cannot be read";
+    }
+    std::string page(kMaxPageSize, '\0');
+    file.read(page.data(), static_cast<std::streamsize>(page.size()));
+    page.resize(static_cast<size_t>(file.gcount()));
+    if (page.empty())
+    {
+        return "";  // sqlite creates a file empty
+    }
+    // Byte 100 is the kind of the first page: 13 if it holds the whole list of tables.
+    if (!page.starts_with("SQLite format 3") || page.size() <= 100 || page[100] != 13)
+    {
+        return "it is not a cache file";
+    }
+    const size_t pageSize = static_cast<size_t>(static_cast<uint8_t>(page[16])) << 8 | static_cast<uint8_t>(page[17]);
+    page.resize(std::min(page.size(), pageSize == 1 ? kMaxPageSize : pageSize));
+    const std::string create = "CREATE TABLE ";
+    for (size_t at = page.find(create); at != std::string::npos; at = page.find(create, at + 1))
+    {
+        const std::string_view table = std::string_view(page).substr(at + create.size());
+        if (!table.starts_with(kCacheTable) && !table.starts_with(kCacheIndexTable))
+        {
+            return "it has the table " + std::string(table.substr(0, std::min<size_t>(table.find(')'), 100) + 1));
+        }
+    }
+    return "";
 }
 
 // A run removes archives that do not match the server's reference table. The game keeps
-// its own cache in files of the same names, but re-packed, so that none would match. Its
-// tables also have a VERSION and a CRC column: refuse the folder if any js5 file in it
-// has other columns than ours.
+// its own cache in files of the same names, but adds bytes to each archive or re-packs it,
+// so that none would match. Its tables also have a VERSION and a CRC column: refuse the
+// folder, without changing anything in it, if any js5 file in it has other tables than ours.
 void refuseForeignCache(const std::filesystem::path &outDir)
 {
     for (const auto &entry : std::filesystem::directory_iterator(outDir))
     {
-        const std::string name = entry.path().filename().string();
+        const std::string name = plainName(entry.path());
         if (!name.starts_with("js5-") || !name.ends_with(".jcache"))
         {
             continue;
         }
-        const DbOwner db = openDb(entry.path(), 0);
-        for (const char *table : {"cache", "cache_index"})
+        const std::string reason = findForeignContent(entry.path());
+        if (!reason.empty())
         {
-            const std::string columns = columnsOf(db.get(), table);
-            if (!columns.empty() && columns != "key,data")
-            {
-                throw std::runtime_error("refusing to write to " + outDir.string() + ": " + name +
-                                         " was not made by this tool (table " + table + " has the columns " +
-                                         columns + "). It looks like the game's own cache. Nothing was changed; "
-                                         "choose another output directory");
-            }
+            throw std::runtime_error("refusing to write to " + outDir.string() + ": " + name +
+                                     " was not made by this tool, " + reason +
+                                     ". It looks like the game's own cache. Nothing was changed; "
+                                     "choose another output directory");
         }
     }
 }
@@ -442,7 +497,7 @@ std::vector<int> findOtherVersions(const std::filesystem::path &outDir, const Ma
             continue;
         }
         const DbOwner db = openDb(indexPath(outDir, n), 0);
-        if (columnsOf(db.get(), "cache_index").empty())
+        if (!stepRow(db.get(), prepare(db.get(), "SELECT 1 FROM sqlite_master WHERE name = 'cache_index'")))
         {
             continue;
         }
