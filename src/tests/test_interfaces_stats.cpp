@@ -10,8 +10,9 @@
 // Exit codes: 0 passed, 1 a check failed (including an existing cache directory
 // that does not open), 77 no cache directory or nothing checkable (SKIP).
 //
-// The sample components were read from the 950 cache (2026-10-08). A content
-// update can legitimately change one; the full sweep does not depend on content.
+// The sample components were read from the 952-1 cache (2026-12-14). A content
+// update can legitimately change one; the synthetic components and the full
+// sweep do not depend on content.
 
 #include "c_api/nxtcache_c.h"
 #include "config_types/InterfaceTypes.h"
@@ -171,6 +172,65 @@ Bytes textV11()
     return b;
 }
 
+// Version 11 sprite with every colour-state field set, three ops, both op
+// cursors, an op base and an op suffix.
+Bytes spriteV11()
+{
+    Bytes b;
+    put8(b, 11);
+    put8(b, 5);                          // type 5, no debug name
+    put16(b, 0);
+    putZeros(b, 12);                     // geometry + modes
+    put16(b, 12);                        // parent
+    put8(b, 0);
+    put32(b, 0x000149A3);                // sprite id, wider than 16 bits
+    put16(b, 0x0102);                    // sprite part
+    put8(b, 1);                          // flag byte: bit 0
+    put8(b, 0x40);                       // ~alpha
+    put8(b, 6);                          // priority
+    put32(b, 0x11223344);                // color2
+    put8(b, 1); put8(b, 0);              // flag bits 1 and 2
+    put32(b, 0x00ABCDEF);                // color3
+    put8(b, 1);                          // flag bit 4 (version >= 3)
+    put8(b, 21); put8(b, 22); put8(b, 23); put8(b, 24);  // version >= 6
+    put32(b, 77);                        // style sheet (version >= 6)
+    put8(b, 0);                          // misc byte (version >= 9)
+    put32(b, 0xE);                       // event mask
+    put8(b, 0);                          // option list end
+    putStr(b, "base");
+    put8(b, 0x23);                       // 3 ops, 2 op cursors
+    putStr(b, "First"); putStr(b, "Second"); putStr(b, "Third");
+    put8(b, 0); put16(b, 5);
+    put8(b, 2); put16(b, 300);
+    putStr(b, "suffix");
+    putZeros(b, 3);
+    put8(b, 0);                          // targetVerb ""
+    put16(b, 0xFFFF);                    // event chain
+    putZeros(b, 2);                      // event tables
+    putZeros(b, 10 + 1 + 10 + 3 + 1);    // hooks: block A, 38, block B, 49-51, 52
+    putZeros(b, 5);                      // 5 trigger lists
+    return b;
+}
+
+void testSyntheticSprite()
+{
+    InterfaceComponentDef sprite = decodeComponent(spriteV11());
+    const ComponentColorState &state = sprite.spriteState;
+    check(sprite.isDecoded && sprite.bytesConsumed == sprite.fileLength,
+          "v11 sprite consumed exactly (" + sprite.decodeError + ")");
+    check(sprite.componentType == 5 && sprite.parentScopeId == 12 && state.color1 == 0x149A3 &&
+          state.spritePart == 0x0102, "v11 sprite id + part");
+    check(state.flags == 0x13 && state.alpha == 0xBF && state.priority == 6 && state.color2 == 0x11223344 &&
+          state.color3 == 0xABCDEF, "v11 sprite flags, alpha, priority, colours");
+    check(state.hasLegacyExtra && state.legacyExtra[0] == 21 && state.legacyExtra[1] == 22 &&
+          state.legacyExtra[2] == 23 && state.legacyExtra[3] == 24 && sprite.styleSheetId == 77,
+          "v11 sprite extra bytes + style sheet");
+    check(sprite.eventMask == 0xE && sprite.opBase == "base" && sprite.opSuffix == "suffix" &&
+          sprite.ops == std::vector<std::string>{"First", "Second", "Third"}, "v11 sprite op base, 3 ops, op suffix");
+    check(sprite.opCursors.size() == 2 && sprite.opCursors[0].index == 0 && sprite.opCursors[0].cursor == 5 &&
+          sprite.opCursors[1].index == 2 && sprite.opCursors[1].cursor == 300, "v11 sprite 2 op cursors");
+}
+
 void testSyntheticComponents()
 {
     std::printf("synthetic interface components\n");
@@ -191,7 +251,9 @@ void testSyntheticComponents()
           text.hooks[0].args.size() == 1 && text.hooks[0].args[0].stringValue == "x", "v11 hook 35 with string arg");
     check(text.triggers[0] == std::vector<uint32_t>{123}, "v11 trigger list 0");
 
-    for (const Bytes &valid : {layerV255(), textV11()})
+    testSyntheticSprite();
+
+    for (const Bytes &valid : {layerV255(), textV11(), spriteV11()})
     {
         int undetected = 0;
         for (size_t n = 0; n < valid.size(); n++)
@@ -434,9 +496,14 @@ void testSamples(nxt_cache *cache)
           "517:39 sprite 7664, parent 38, ops, tooltip hook");
     check(pouch && (*pouch)["text"]["text"].get<std::string>().rfind("Coin Pouch", 0) == 0 &&
           (*pouch)["triggers"][1] == json::array({623}), "517:18 text 'Coin Pouch...', trigger list 1 = [623]");
-    const json *regen = component(bar, 13);
-    check(regen && (*regen)["sprite"]["spriteId"] == 18851 &&
-          regen->at("ops") == json::array({"Regenerate", "Cure Poison"}), "1430:13 sprite 18851, ops");
+    // The bank's placeholder button is the sample with a sprite and two ops.
+    const json *placeholder = component(bank, 123);
+    check(placeholder && (*placeholder)["sprite"]["spriteId"] == 7664 && (*placeholder)["parentId"] == 122 &&
+          placeholder->at("ops") == json::array({"Toggle Placeholder", "Delete All Placeholders"}),
+          "517:123 sprite 7664, parent 122, 2 ops");
+    const json *cure = component(bar, 13);
+    check(cure && (*cure)["sprite"]["spriteId"] == 18851 && (*cure)["parentId"] == 12 &&
+          cure->at("ops") == json::array({"Cure Poison"}), "1430:13 sprite 18851, parent 12, ops [Cure Poison]");
     const json *field = component(input, 225);
     check(field && (*field)["typeName"] == "input" && (*field)["agentType"] == 12 &&
           (*field)["input"]["hover"]["leftX"] == 16, "105:225 input (agent 12), hover record aligned");
