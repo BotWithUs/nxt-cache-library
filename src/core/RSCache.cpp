@@ -91,7 +91,7 @@ Archive &RSCache::archive(int indexId, int archiveId)
     {
         // Returned as it is, it would read as an archive whose files do not exist.
         throw std::runtime_error("index " + std::to_string(indexId) + " archive " +
-                                 std::to_string(archiveId) + " is damaged and cannot be decompressed");
+                                 std::to_string(archiveId) + " is damaged and cannot be read");
     }
     return archive;
 }

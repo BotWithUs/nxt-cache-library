@@ -115,6 +115,8 @@ std::vector<uint8_t> decompress(const uint8_t *data, size_t size)
         }
         const uint8_t *props = data + 9;
         const uint8_t *stream = props + kPropsSize;
+        // Allocated before the decoder, which would not be freed if this throws.
+        std::vector<uint8_t> out(uncompressedSize);
 
         lzma_filter filters[2];
         filters[0].id = LZMA_FILTER_LZMA1;
@@ -135,7 +137,6 @@ std::vector<uint8_t> decompress(const uint8_t *data, size_t size)
                                      std::to_string(rc));
         }
 
-        std::vector<uint8_t> out(uncompressedSize);
         strm.next_in   = stream;
         strm.avail_in  = compressedSize - kPropsSize;
         strm.next_out  = out.data();

@@ -42,9 +42,18 @@ typedef int             nxt_result;
 #define NXT_OK            0
 #define NXT_ERR_INVALID   1   /* invalid argument or handle */
 #define NXT_ERR_NOT_FOUND 2   /* requested entry doesn't exist */
-#define NXT_ERR_DECODE    3   /* archive/file decoded but type-decode failed */
-#define NXT_ERR_IO        4   /* sqlite or network I/O failure */
+#define NXT_ERR_DECODE    3   /* the data is there but cannot be decoded; see below */
+#define NXT_ERR_IO        4   /* sqlite or network I/O failure; see below */
 #define NXT_ERR_INTERNAL  5   /* unexpected exception */
+
+/* Damaged cache data. An archive or an index's reference table that is stored but
+   damaged (it does not decompress, or its table of files or archives is wrong) is an
+   error, never NXT_ERR_NOT_FOUND: that code means the cache does not hold the entry.
+   Most calls return NXT_ERR_DECODE for it. The calls for raw files, archive and type
+   ids, the gameval index version, varps, stats and ClientScripts return NXT_ERR_IO.
+   nxt_last_error() names the index and archive. Nothing damaged is kept: once the
+   cache is repaired, the same handle reads it. A call that runs out of memory may use
+   the same codes, with a message about the allocation instead. */
 
 /* ---- Lifecycle ---------------------------------------------------------- */
 
@@ -705,7 +714,10 @@ NXT_API nxt_result nxt_get_json(nxt_cache *cache, const char *type_name, int id,
                                 char **out_json, size_t *out_len);
 
 /* Bulk dump — returns a JSON array of all decoded entries of the given
-   type. limit_or_neg1 caps the number of entries (use -1 for unbounded). */
+   type. limit_or_neg1 caps the number of entries (use -1 for unbounded).
+   The dump is all or nothing: if one archive it reads is damaged, the call fails with
+   NXT_ERR_DECODE and returns no entries. An archive that is listed but not stored is
+   skipped. */
 NXT_API nxt_result nxt_dump_all_json(nxt_cache *cache, const char *type_name,
                                      int limit_or_neg1,
                                      char **out_json, size_t *out_len);

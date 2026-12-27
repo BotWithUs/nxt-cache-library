@@ -35,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -220,6 +221,41 @@ Bytes withFlippedByte(Bytes container, size_t at)
 
 // --- js5::decompress --------------------------------------------------------
 
+// A copy that ends where readable memory ends, so that reading one byte too many crashes
+// the case. A plain copy where that is not implemented.
+class GuardedCopy
+{
+#ifdef _WIN32
+    uint8_t *pages;
+    uint8_t *start;
+
+public:
+    explicit GuardedCopy(const Bytes &bytes)
+    {
+        constexpr size_t kPage = 4096;
+        const size_t readable = (bytes.size() / kPage + 1) * kPage;
+        pages = static_cast<uint8_t *>(VirtualAlloc(nullptr, readable + kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        DWORD previous = 0;
+        if (pages == nullptr || !VirtualProtect(pages + readable, kPage, PAGE_NOACCESS, &previous))
+        {
+            throw std::runtime_error("test setup: no guard page");
+        }
+        start = pages + readable - bytes.size();
+        std::copy(bytes.begin(), bytes.end(), start);
+    }
+    ~GuardedCopy() { VirtualFree(pages, 0, MEM_RELEASE); }
+    const uint8_t *data() const { return start; }
+#else
+    Bytes copy;
+
+public:
+    explicit GuardedCopy(const Bytes &bytes) : copy(bytes) {}
+    const uint8_t *data() const { return copy.data(); }
+#endif
+    GuardedCopy(const GuardedCopy &) = delete;
+    GuardedCopy &operator=(const GuardedCopy &) = delete;
+};
+
 struct Outcome
 {
     bool isRefused = false;       // threw std::runtime_error
@@ -259,7 +295,8 @@ void expectRefused(const Outcome &outcome, const std::string &what)
 void expectRefused(const Bytes &container, const std::string &what)
 {
     announce(what);
-    expectRefused(decompressJs5(container.data(), container.size()), what);
+    const GuardedCopy copy(container);
+    expectRefused(decompressJs5(copy.data(), container.size()), what);
 }
 
 void js5Valid(uint8_t type)
@@ -383,8 +420,9 @@ void putU16(Bytes &out, int value)
     out.push_back(static_cast<uint8_t>(value));
 }
 
-// Format 6. Archives 0, 1, 2, ... holding fileCounts[i] files each.
-Bytes referenceTable(const std::vector<int> &fileCounts)
+// Format 6. Archives 0, 1, 2, ... holding fileCounts[i] files each: 0, 1, 2, ... The
+// steps are the differences from one archive id, or file id, to the next.
+Bytes referenceTable(const std::vector<int> &fileCounts, int archiveStep = 1, int fileStep = 1)
 {
     Bytes out{6};
     putU32(out, 7);     // version
@@ -392,7 +430,7 @@ Bytes referenceTable(const std::vector<int> &fileCounts)
     putU16(out, static_cast<int>(fileCounts.size()));
     for (size_t i = 0; i < fileCounts.size(); i++)
     {
-        putU16(out, i == 0 ? 0 : 1);
+        putU16(out, i == 0 ? 0 : archiveStep);
     }
     for (size_t i = 0; i < fileCounts.size() * 2; i++)
     {
@@ -406,7 +444,7 @@ Bytes referenceTable(const std::vector<int> &fileCounts)
     {
         for (int file = 0; file < count; file++)
         {
-            putU16(out, file == 0 ? 0 : 1);
+            putU16(out, file == 0 ? 0 : fileStep);
         }
     }
     return out;
@@ -682,6 +720,19 @@ void cacheDamagedArchive(const Damaged &damaged)
     check(enums.provide(kDamagedEnum).intDefault == kEnumDefault, "after a repair the same cache reads it");
 }
 
+// The last archive decides the capacity, so its damage has to come out there too.
+void providerLastArchive()
+{
+    TempCache files("last");
+    files.create(kEnumIndex);
+    files.putReference(kEnumIndex, zlbContainer(referenceTable({1, 1})));
+    files.putArchive(kEnumIndex, 0, zlbContainer(enumRecord()));
+    files.putArchive(kEnumIndex, 1, withFlippedByte(zlbContainer(enumRecord()), 8));
+    RSCache cache(files.path());
+    ConfigProvider<EnumType> enums(&cache, kEnumIndex, -1, 8);
+    expectThrow([&] { enums.getCapacity(); }, "index 17 archive 1", "ConfigProvider::getCapacity");
+}
+
 void cacheAbsentArchive()
 {
     TempCache files("absent");
@@ -696,6 +747,18 @@ void cacheAbsentArchive()
     check(!fs::exists(files.file(kEnumIndex + 1)), "and no file is created for it");
 }
 
+// The most memory this process has asked for so far; 0 where that is not implemented.
+size_t peakMegabytes()
+{
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS counters{};
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters));
+    return counters.PeakPagefileUsage / (1024 * 1024);
+#else
+    return 0;
+#endif
+}
+
 void damagedReference(const Bytes &container)
 {
     TempCache files("reference");
@@ -707,6 +770,7 @@ void damagedReference(const Bytes &container)
         expectThrow([&] { cache.archiveIds(kEnumIndex); }, "index 17",
                     "archiveIds, attempt " + std::to_string(attempt));
     }
+    check(peakMegabytes() < 500, "peak memory " + std::to_string(peakMegabytes()) + " MB");
     // Windows refuses to rename a file that a leaked database handle still holds.
     std::error_code ec;
     const fs::path moved = files.file(kEnumIndex).string() + ".moved";
@@ -719,6 +783,154 @@ void damagedReference(const Bytes &container)
     files.putReference(kEnumIndex, zlbContainer(referenceTable({1, 1, 3})));
     check(cache.archiveIds(kEnumIndex) == std::vector<int>{0, 1, 2}, "after a repair the same cache reads it");
     check(readAll(cache.archive(kEnumIndex, kDamagedArchive), 0) == enumRecord(), "and its archives");
+}
+
+// Format 7 stores a count or id of 32768 or more in 4 bytes with the top bit set.
+Bytes tableWithHugeArchiveCount()
+{
+    Bytes out{7};
+    putU32(out, 7);
+    out.push_back(0);
+    putU32(out, 0xFFFFFFFFu);
+    return out;
+}
+
+Bytes tableWithHugeFileCount()
+{
+    Bytes out{7};
+    putU32(out, 7);
+    out.push_back(0);
+    putU16(out, 1);  // one archive, id 0
+    putU16(out, 0);
+    putU32(out, 0);
+    putU32(out, 0);
+    putU32(out, 0xFFFFFFFFu);
+    return out;
+}
+
+// Two steps that together pass the largest id.
+Bytes tableWithHugeArchiveIds()
+{
+    Bytes out{7};
+    putU32(out, 7);
+    out.push_back(0);
+    putU16(out, 2);
+    putU32(out, 0xFFFFFFFFu);
+    putU32(out, 0xFFFFFFFFu);
+    for (int i = 0; i < 4; i++)
+    {
+        putU32(out, 0);
+    }
+    putU32(out, 0);  // no files in either
+    return out;
+}
+
+// The second id takes 4 bytes, so the table is long enough for two small archives, and
+// only the last file count is missing.
+Bytes tableWithoutLastFileCount()
+{
+    Bytes out{7};
+    putU32(out, 7);
+    out.push_back(0);
+    putU16(out, 2);
+    putU16(out, 0);
+    putU32(out, 0x80010000u);
+    for (int i = 0; i < 4; i++)
+    {
+        putU32(out, 0);
+    }
+    putU16(out, 0);
+    return out;
+}
+
+constexpr int kFarArchive = 70000;  // needs 4 bytes in format 7
+
+int variantSecondId(int format)
+{
+    return format == 7 ? kFarArchive : 5;
+}
+
+// Archives 3 (files 2 and 4) and variantSecondId (no files), each with fields that tell
+// them apart.
+Bytes tableVariant(int format, int mask)
+{
+    const auto put = [format](Bytes &out, int value) {
+        if (format == 7 && value > 0x7FFF)
+        {
+            putU32(out, static_cast<uint32_t>(value) | 0x80000000u);
+        }
+        else
+        {
+            putU16(out, value);
+        }
+    };
+    Bytes out{static_cast<uint8_t>(format)};
+    if (format >= 6)
+    {
+        putU32(out, 7);
+    }
+    out.push_back(static_cast<uint8_t>(mask));
+    put(out, 2);
+    put(out, 3);
+    put(out, variantSecondId(format) - 3);
+    const auto putFields = [&out](uint32_t base) {
+        putU32(out, base);
+        putU32(out, base + 1);
+    };
+    if ((mask & 1) != 0)
+    {
+        putFields(100);
+    }
+    putFields(200);
+    if ((mask & 8) != 0)
+    {
+        putFields(300);
+    }
+    if ((mask & 2) != 0)
+    {
+        out.insert(out.end(), 64, 'a');
+        out.insert(out.end(), 64, 'b');
+    }
+    if ((mask & 4) != 0)
+    {
+        putFields(400);
+        putFields(410);
+    }
+    putFields(500);
+    for (int value : {2, 0, 2, 2})  // file counts, then the file ids of the first
+    {
+        put(out, value);
+    }
+    if ((mask & 1) != 0)
+    {
+        putFields(600);
+    }
+    return out;
+}
+
+bool isVariantRead(Index &index, int format, int mask)
+{
+    const int second = variantSecondId(format);
+    if (index.archiveIds != std::vector<int>{3, second} || index.version != (format >= 6 ? 7 : 0))
+    {
+        return false;
+    }
+    const Archive &a = index.archives.at(3);
+    const Archive &b = index.archives.at(second);
+    const auto isField = [&](int Archive::*field, int bit, int first) {
+        const bool isStored = bit == 0 || (mask & bit) != 0;
+        return a.*field == (isStored ? first : 0) && b.*field == (isStored ? first + 1 : 0);
+    };
+    const bool hasNames = (mask & 1) != 0;
+    const bool hasDigests = (mask & 2) != 0;
+    const bool hasSizes = (mask & 4) != 0;
+    return isField(&Archive::nameHash, 1, 100) && isField(&Archive::crc, 0, 200) &&
+           isField(&Archive::hash, 8, 300) && isField(&Archive::version, 0, 500) &&
+           a.whirlpool[63] == (hasDigests ? 'a' : 0) && b.whirlpool[63] == (hasDigests ? 'b' : 0) &&
+           a.compressedSize == (hasSizes ? 400 : 0) && a.uncompressedSize == (hasSizes ? 401 : 0) &&
+           b.compressedSize == (hasSizes ? 410 : 0) && b.uncompressedSize == (hasSizes ? 411 : 0) &&
+           a.fileIds == std::multiset<int>{2, 4} && b.fileIds.empty() &&
+           a.files.at(2).name == (hasNames ? 600 : 0) && a.files.at(4).name == (hasNames ? 601 : 0);
 }
 
 std::vector<Damaged> damagedReferences()
@@ -737,7 +949,87 @@ std::vector<Damaged> damagedReferences()
         {"js5-gzip-first-byte-changed", withFlippedByte(js5Container(kGzip, referenceTable({1, 1, 3})), 9)},
         {"js5-gzip-lookalike", lookalike},
         {"js5-raw-length-ffffffff", js5Header(kRaw, 0xFFFFFFFFu, 0)},
+        {"cut-to-one-byte", cutTo(good, 1)},
+        {"cut-to-three-bytes", cutTo(good, 3)},
+        {"table-empty", zlbContainer({})},
+        {"table-bad-format", zlbContainer({9, 9, 9})},
+        {"table-repeated-archive-id", zlbContainer(referenceTable(std::vector<int>(500, 1), 0))},
+        {"table-repeated-file-id", zlbContainer(referenceTable({1, 1, 3}, 1, 0))},
+        {"table-impossible-archive-count", zlbContainer(tableWithHugeArchiveCount())},
+        {"table-impossible-file-count", zlbContainer(tableWithHugeFileCount())},
+        {"table-archive-id-out-of-range", zlbContainer(tableWithHugeArchiveIds())},
+        {"table-file-counts-cut-off", zlbContainer(tableWithoutLastFileCount())},
+        {"table-cut-short", zlbContainer(cutTo(referenceTable({1, 1, 3}), 40))},
     };
+}
+
+// The smallest table for its number of archives: none has a file.
+void indexTableWithoutFiles()
+{
+    TempCache cache("no-files");
+    cache.create(kEnumIndex);
+    cache.putReference(kEnumIndex, zlbContainer(referenceTable(std::vector<int>(100, 0))));
+    const Index index(kEnumIndex, cache.file(kEnumIndex).string());
+    check(index.archiveIds.size() == 100 && index.archives.size() == 100, "100 archives without files are read");
+}
+
+// Every possible cut of a table inside an intact container is refused, for every
+// combination of format and optional fields; the whole table, with or without bytes
+// after it, is read in full.
+void indexTableVariants()
+{
+    TempCache cache("variants");
+    cache.create(kEnumIndex);
+    for (int format = 5; format <= 7; format++)
+    {
+        for (int mask = 0; mask < 16; mask++)
+        {
+            const Bytes table = tableVariant(format, mask);
+            const std::string label = "format " + std::to_string(format) + ", fields " + std::to_string(mask);
+            bool isRead = true;
+            for (const Bytes &whole : {table, withTrailing(table)})
+            {
+                cache.putReference(kEnumIndex, js5Container(kRaw, whole));
+                Index index(kEnumIndex, cache.file(kEnumIndex).string());
+                isRead = isRead && isVariantRead(index, format, mask);
+            }
+            check(isRead, label + ": read in full");
+            // Through the live source, which needs no file per cut.
+            int accepted = 0;
+            for (size_t size = 1; size < table.size(); size++)
+            {
+                const Bytes cut = js5Container(kRaw, cutTo(table, size));
+                const Index index(kEnumIndex, "no-such-file.jcache",
+                                  [&cut](int, int) { return std::optional<Bytes>(cut); });
+                accepted += !index.archives.empty();
+            }
+            check(accepted == 0, label + ": " + std::to_string(accepted) + " cut tables accepted");
+        }
+    }
+}
+
+// A live source is optional, so its damage is logged and the index stays empty.
+void indexLiveReference()
+{
+    const auto open = [](const Bytes &table) {
+        return std::make_unique<Index>(kEnumIndex, "no-such-file.jcache",
+                                       [table](int, int) { return std::optional<Bytes>(js5Container(kGzip, table)); });
+    };
+    check(open(referenceTable({1, 1, 3}))->archiveIds == std::vector<int>{0, 1, 2}, "a good live table is used");
+    const std::vector<Damaged> tables{
+        {"bad format", {9, 9, 9}},
+        {"repeated archive id", referenceTable(std::vector<int>(500, 1), 0)},
+        {"impossible archive count", tableWithHugeArchiveCount()},
+        {"impossible file count", tableWithHugeFileCount()},
+        {"cut short", cutTo(referenceTable({1, 1, 3}), 40)},
+    };
+    for (const Damaged &damaged : tables)
+    {
+        announce(damaged.name);
+        const auto index = open(damaged.container);
+        check(index->archiveIds.empty() && index->archives.empty() && index->version == 0,
+              damaged.name + ": no error, empty index");
+    }
 }
 
 #ifdef _WIN32
@@ -824,19 +1116,21 @@ ApiCall idsCall(const std::string &name, std::function<nxt_result(nxt_cache *, i
             }};
 }
 
-std::vector<ApiCall> archiveCalls()
+std::vector<ApiCall> archiveCalls(int archiveId = kDamagedArchive)
 {
     return {
         {"nxt_read_file_raw",
-         [](nxt_cache *handle) {
+         [archiveId](nxt_cache *handle) {
              uint8_t *data = nullptr;
              size_t size = 0;
-             const nxt_result rc = nxt_read_file_raw(handle, kEnumIndex, kDamagedArchive, 0, &data, &size);
+             const nxt_result rc = nxt_read_file_raw(handle, kEnumIndex, archiveId, 0, &data, &size);
              nxt_free(data);
              return rc;
          }},
         jsonCall("nxt_get_enum_json",
-                 [](nxt_cache *h, char **out, size_t *len) { return nxt_get_enum_json(h, kDamagedEnum, out, len); }),
+                 [archiveId](nxt_cache *h, char **out, size_t *len) {
+                     return nxt_get_enum_json(h, archiveId << 8, out, len);
+                 }),
         jsonCall("nxt_dump_all_json",
                  [](nxt_cache *h, char **out, size_t *len) { return nxt_dump_all_json(h, "enum", -1, out, len); }),
     };
@@ -900,6 +1194,93 @@ void apiDamagedReference(const Bytes &container)
     expectApiSuccess(handle.get(), referenceCalls());
 }
 
+// Database rows are loaded once per handle, all from one archive.
+void apiDamagedRows(const std::function<Bytes(const Bytes &)> &damage)
+{
+    constexpr int kConfigIndex = 2;
+    constexpr int kRowArchive = 41;
+    const Bytes good = zlbContainer({4, 5, 0});  // opcode 4: table 5
+    Bytes table{6};
+    putU32(table, 7);
+    table.push_back(0);
+    for (int value : {1, kRowArchive, 0, 0, 0, 0, 1, 0})  // one archive, crc, version, one file
+    {
+        putU16(table, value);
+    }
+    TempCache files("rows");
+    files.create(kConfigIndex);
+    files.putReference(kConfigIndex, zlbContainer(table));
+    files.putArchive(kConfigIndex, kRowArchive, damage(good));
+    const std::vector<ApiCall> calls{
+        jsonCall("nxt_get_dbrow_json", [](nxt_cache *h, char **out, size_t *len) {
+            const nxt_result rc = nxt_get_dbrow_json(h, 0, out, len);
+            return rc == NXT_OK && std::strstr(*out, "\"tableId\":5") == nullptr ? NXT_ERR_INTERNAL : rc;
+        }),
+        jsonCall("nxt_dump_all_json", [](nxt_cache *h, char **out, size_t *len) {
+            const nxt_result rc = nxt_dump_all_json(h, "dbrow", -1, out, len);
+            return rc == NXT_OK && std::strstr(*out, "\"tableId\":5") == nullptr ? NXT_ERR_INTERNAL : rc;
+        }),
+    };
+    // Each call is the first one on one of the handles.
+    const CacheHandle first(nxt_cache_open_local(files.path().c_str()));
+    const CacheHandle second(nxt_cache_open_local(files.path().c_str()));
+    expectApiErrors(first.get(), {calls[0], calls[0], calls[1]});
+    expectApiErrors(second.get(), {calls[1], calls[1], calls[0]});
+    files.putArchive(kConfigIndex, kRowArchive, good);
+    expectApiSuccess(first.get(), calls);
+    expectApiSuccess(second.get(), {calls[1], calls[0]});
+}
+
+// The three-file archive, with a payload that decompresses but whose file table is wrong.
+std::vector<Damaged> damagedFileTables()
+{
+    const auto table = [](uint8_t first, const std::vector<uint32_t> &offsets) {
+        Bytes out{first};
+        for (uint32_t offset : offsets)
+        {
+            putU32(out, offset);
+        }
+        append(out, sampleData(20));
+        return out;
+    };
+    return {
+        {"first-byte-wrong", table(9, {13, 20, 30})},
+        {"offsets-go-back", table(1, {20, 13, 30})},
+        {"offset-negative", table(1, {0xFFFFFFF0u, 13, 30})},
+        {"offset-past-the-end", table(1, {13, 20, 34})},
+        {"cut-short", Bytes{1, 0, 0, 0, 0, 0, 0}},
+        {"empty", Bytes{}},
+    };
+}
+
+void damagedFileTable(const Bytes &payload)
+{
+    TempCache files("file-table");
+    files.fillEnums(zlbContainer(enumRecord()));
+    files.putArchive(kEnumIndex, kMultiArchive, zlbContainer(payload));
+    RSCache cache(files.path());
+    for (int attempt = 1; attempt <= 2; attempt++)
+    {
+        expectThrow([&] { cache.archive(kEnumIndex, kMultiArchive); }, "index 17 archive 2",
+                    "RSCache::archive, attempt " + std::to_string(attempt));
+    }
+    const CacheHandle handle(nxt_cache_open_local(files.path().c_str()));
+    expectApiErrors(handle.get(), archiveCalls(kMultiArchive));
+    // Empty files are valid, also first and last.
+    Bytes good{1};
+    for (uint32_t offset : {13u, 13u, 16u})
+    {
+        putU32(good, offset);
+    }
+    append(good, {0, 0, 0});
+    files.putArchive(kEnumIndex, kMultiArchive, zlbContainer(good));
+    Archive &repaired = cache.archive(kEnumIndex, kMultiArchive);
+    check(readAll(repaired, 0).empty() && readAll(repaired, 1) == Bytes{0, 0, 0} &&
+              readAll(repaired, 2).empty() && repaired.loaded,
+          "after a repair the same cache reads it");
+    expectApiSuccess(handle.get(), {archiveCalls(kMultiArchive).back()});
+}
+
 // --- cases ------------------------------------------------------------------
 
 struct Case
@@ -939,7 +1320,21 @@ std::vector<Case> allCases()
     addJs5Cases(cases);
     cases.push_back({"index-valid", indexValid});
     cases.push_back({"index-every-cut", indexEveryCut});
+    cases.push_back({"index-table-without-files", indexTableWithoutFiles});
+    cases.push_back({"index-table-variants", indexTableVariants});
+    cases.push_back({"index-live-reference", indexLiveReference});
     cases.push_back({"cache-absent-archive", cacheAbsentArchive});
+    cases.push_back({"provider-last-archive", providerLastArchive});
+    cases.push_back({"api-rows-damaged", [] {
+                         apiDamagedRows([](const Bytes &good) { return withFlippedByte(good, 8); });
+                     }});
+    cases.push_back({"api-rows-wrong-size", [] {
+                         apiDamagedRows([](const Bytes &good) { return withFlippedByte(good, 7); });
+                     }});
+    for (const Damaged &damaged : damagedFileTables())
+    {
+        cases.push_back({"file-table-" + damaged.name, [damaged] { damagedFileTable(damaged.container); }});
+    }
 #ifdef _WIN32
     cases.push_back({"index-no-leak", indexNoLeak});
 #endif

@@ -23,6 +23,8 @@ struct sqlite3;
 #define SQL_EXECUTION_FAILURE 8
 #define ARCHIVE_BAD_BUFFER 9
 #define FAILED_DECOMPRESSION 10
+#define ARCHIVE_BAD_FILE_TABLE 11
+#define REFERENCE_BAD_TABLE 12
 
 class Index
 {
@@ -42,8 +44,8 @@ public:
     std::vector<int> archiveIds;
     std::map<int, Archive> archives;
 
-    // Throws std::runtime_error when the stored reference table is damaged. A cache
-    // without one gives an index with no archives.
+    // Throws std::runtime_error when the stored reference table is damaged, and
+    // std::bad_alloc. A cache without one gives an index with no archives.
     explicit Index(int id, const std::string &file, FallbackFn fallback = {});
 
     ~Index();
@@ -53,6 +55,7 @@ public:
 
     // Damaged data leaves the archive not loaded with isDamaged set, and the next
     // call reads it again. RSCache::archive turns that into an exception.
+    // std::bad_alloc is thrown as it is and says nothing about the data.
     Archive &archive(int archiveId);
 
     // Lets RSCache install/replace the fallback after construction (e.g. when
@@ -61,6 +64,10 @@ public:
 
 private:
     FallbackFn fallback_;
+
+    Index(int id, FallbackFn fallback);
+
+    bool loadLiveReference();
 
     char readReferenceBlob(RSBuffer &buffer);
 

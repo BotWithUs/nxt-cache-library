@@ -387,6 +387,47 @@ if(NXTCACHE_BUILD_TESTS) # build-tests
 	add_test(NAME damaged_archives COMMAND nxtcache-damaged-archives-test)
 
 endif()
+# Target: nxtcache-low-memory-test
+if(NXTCACHE_BUILD_TESTS) # build-tests
+	set(nxtcache-low-memory-test_SOURCES
+		cmake.toml
+		"src/core/Archive.cpp"
+		"src/core/Index.cpp"
+		"src/network/Js5Archive.cpp"
+		"src/network/Js5Compression.cpp"
+		"src/tests/test_low_memory.cpp"
+	)
+
+	add_executable(nxtcache-low-memory-test)
+
+	target_sources(nxtcache-low-memory-test PRIVATE ${nxtcache-low-memory-test_SOURCES})
+	source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${nxtcache-low-memory-test_SOURCES})
+
+	target_compile_features(nxtcache-low-memory-test PRIVATE
+		cxx_std_20
+	)
+
+	target_include_directories(nxtcache-low-memory-test PRIVATE
+		src
+	)
+
+	target_link_libraries(nxtcache-low-memory-test PRIVATE
+		unofficial::sqlite3::sqlite3
+		ZLIB::ZLIB
+		BZip2::BZip2
+		LibLZMA::LibLZMA
+	)
+
+	get_directory_property(CMKR_VS_STARTUP_PROJECT DIRECTORY ${PROJECT_SOURCE_DIR} DEFINITION VS_STARTUP_PROJECT)
+	if(NOT CMKR_VS_STARTUP_PROJECT)
+		set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT nxtcache-low-memory-test)
+	endif()
+
+	set(CMKR_TARGET nxtcache-low-memory-test)
+	enable_testing()
+	add_test(NAME low_memory COMMAND nxtcache-low-memory-test)
+
+endif()
 # Target: nxtcache-varp-test
 if(NXTCACHE_BUILD_TESTS) # build-tests
 	set(nxtcache-varp-test_SOURCES
