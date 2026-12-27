@@ -248,6 +248,7 @@ endif()
 if(NXTCACHE_BUILD_MIRROR) # build-mirror
 	set(nxtcache-mirror_SOURCES
 		cmake.toml
+		"src/mirror/Mirror.cpp"
 		"src/mirror/main.cpp"
 	)
 
@@ -267,12 +268,56 @@ if(NXTCACHE_BUILD_MIRROR) # build-mirror
 	target_link_libraries(nxtcache-mirror PRIVATE
 		NXTCache
 		unofficial::sqlite3::sqlite3
+		ZLIB::ZLIB
 	)
 
 	get_directory_property(CMKR_VS_STARTUP_PROJECT DIRECTORY ${PROJECT_SOURCE_DIR} DEFINITION VS_STARTUP_PROJECT)
 	if(NOT CMKR_VS_STARTUP_PROJECT)
 		set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT nxtcache-mirror)
 	endif()
+
+endif()
+# Target: nxtcache-mirror-test
+if(NXTCACHE_BUILD_TESTS) # build-tests
+	set(nxtcache-mirror-test_SOURCES
+		cmake.toml
+		"src/mirror/Mirror.cpp"
+		"src/tests/test_mirror.cpp"
+	)
+
+	add_executable(nxtcache-mirror-test)
+
+	target_sources(nxtcache-mirror-test PRIVATE ${nxtcache-mirror-test_SOURCES})
+	source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${nxtcache-mirror-test_SOURCES})
+
+	target_compile_features(nxtcache-mirror-test PRIVATE
+		cxx_std_20
+	)
+
+	target_include_directories(nxtcache-mirror-test PRIVATE
+		src
+	)
+
+	target_link_libraries(nxtcache-mirror-test PRIVATE
+		NXTCache
+		unofficial::sqlite3::sqlite3
+		ZLIB::ZLIB
+	)
+
+	if(WIN32) # windows
+		target_link_libraries(nxtcache-mirror-test PRIVATE
+			ws2_32
+		)
+	endif()
+
+	get_directory_property(CMKR_VS_STARTUP_PROJECT DIRECTORY ${PROJECT_SOURCE_DIR} DEFINITION VS_STARTUP_PROJECT)
+	if(NOT CMKR_VS_STARTUP_PROJECT)
+		set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT nxtcache-mirror-test)
+	endif()
+
+	set(CMKR_TARGET nxtcache-mirror-test)
+	enable_testing()
+	add_test(NAME mirror COMMAND nxtcache-mirror-test)
 
 endif()
 # Target: nxtcache-js5-timeout-test

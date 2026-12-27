@@ -112,8 +112,31 @@ include-directories = ["src"]
 link-libraries = [
     "NXTCache",
     "unofficial::sqlite3::sqlite3",
+    "ZLIB::ZLIB",
 ]
 compile-features = ["cxx_std_20"]
+
+# Mirror runs against a loopback fake server and temp folders (no network, no game
+# cache). Builds the mirror itself, so that its sqlite3 is the one the test can watch.
+[target.nxtcache-mirror-test]
+condition = "build-tests"
+type = "executable"
+sources = [
+    "src/tests/test_mirror.cpp",
+    "src/mirror/Mirror.cpp",
+]
+include-directories = ["src"]
+link-libraries = [
+    "NXTCache",
+    "unofficial::sqlite3::sqlite3",
+    "ZLIB::ZLIB",
+]
+windows.link-libraries = ["ws2_32"]
+compile-features = ["cxx_std_20"]
+cmake-after = """
+enable_testing()
+add_test(NAME mirror COMMAND nxtcache-mirror-test)
+"""
 
 # JS5 socket timeout tests against local fake servers (no network, no cache).
 [target.nxtcache-js5-timeout-test]

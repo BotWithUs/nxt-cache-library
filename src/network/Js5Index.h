@@ -2,6 +2,7 @@
 
 #include "core/Archive.h"
 
+#include <cstdint>
 #include <map>
 #include <vector>
 
@@ -21,6 +22,10 @@ public:
     std::map<int, Archive> archives;
 
     Js5Index(int id, Js5Socket *socket);
+
+    // From a reference table that the caller has already downloaded, as the raw JS5
+    // container. Without a socket, archive() throws for a listed archive.
+    Js5Index(int id, const std::vector<uint8_t> &container);
 
     Archive &archive(int archiveId);
 

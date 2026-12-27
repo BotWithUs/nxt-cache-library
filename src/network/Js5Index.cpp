@@ -14,6 +14,11 @@ Js5Index::Js5Index(int id, Js5Socket *socket) : id(id), socket_(socket)
     loadReferenceTable();
 }
 
+Js5Index::Js5Index(int id, const std::vector<uint8_t> &container) : id(id), socket_(nullptr)
+{
+    decodeReferenceTable(js5::decompress(container.data(), container.size()));
+}
+
 void Js5Index::loadReferenceTable()
 {
     auto raw = socket_->getFile(255, id);
@@ -123,6 +128,10 @@ void Js5Index::decodeReferenceTable(const std::vector<uint8_t> &refBytes)
             }
         }
     }
+    if (buffer.hasOverrun)
+    {
+        throw std::runtime_error("Js5 reference table: cut short");
+    }
 }
 
 Archive &Js5Index::archive(int archiveId)
@@ -136,6 +145,10 @@ Archive &Js5Index::archive(int archiveId)
     auto &archive = it->second;
     if (archive.loaded || archive.id == -1) return archive;
 
+    if (!socket_)
+    {
+        throw std::runtime_error("Js5 index: no connection to download archives");
+    }
     auto raw = socket_->getFile(id, archiveId);
     auto decompressed = js5::decompress(raw.data(), raw.size());
 

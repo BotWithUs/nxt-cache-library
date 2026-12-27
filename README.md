@@ -152,13 +152,21 @@ old JSON key `triggerScriptRef` is gone; no consumer read it.
 Pulls the full cache over the JS5 protocol into local `js5-<N>.jcache` sqlite
 files. Every blob is stored as the **raw JS5 container exactly as it arrived** —
 never decompressed or re-packed — so the result reproduces the source
-byte-for-byte. Resumable (archives already present are skipped), retries through
-network hiccups, and commits in per-index transactions. The library and the
-dumper read a mirrored cache as well as the game's own.
+byte-for-byte. Retries through network hiccups and commits in per-index
+transactions. The library and the dumper read a mirrored cache as well as the
+game's own.
+
+Resumable: run the same command again to continue. Stored archives that still match
+the server's reference table (CRC-32) are kept, and only the rest is downloaded.
+After a game update, a run **replaces** the old version: archives that changed or are
+no longer listed are removed. To keep an old version, mirror into another folder. If
+the game is updated during a run, or if `--indices` leaves out index files of an older
+version, the last lines of the output say what to run again. Indices that the game
+does not use are left out. A folder that holds the game's own cache is refused.
 
 ```sh
 nxtcache-mirror --out ./cache
-nxtcache-mirror --out ./cache --indices 5,255
+nxtcache-mirror --out ./cache --indices 2,67
 ```
 
 ## C ABI
