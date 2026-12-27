@@ -8,7 +8,7 @@
 struct MirrorOptions
 {
     std::string outDir;
-    std::vector<int> indices;     // empty => mirror every index the master advertises
+    std::vector<int> indices;     // empty => every index that has a reference table
     int reconnectDelayMs = 1000;  // pause before reconnecting after a failure
 };
 
@@ -19,6 +19,7 @@ struct MirrorStats
     long failed = 0;
     long changed = 0;                // not stored: updated on the server during the run
     std::vector<int> otherVersions;  // indices on disk that are not of the master table's version
+    std::vector<int> dropped;        // indices on disk that the game no longer has
 
     [[nodiscard]] bool isRerunNeeded() const { return failed > 0 || changed > 0 || !otherVersions.empty(); }
 };

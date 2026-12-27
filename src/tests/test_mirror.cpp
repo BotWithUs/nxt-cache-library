@@ -983,6 +983,86 @@ void networkFailures()
     tableFetchFails(2);
 }
 
+// Indices 0, 1, 3 and 4 are not in use: their CRC in the master table is 0, and the
+// server closes the connection when it is asked for their tables.
+void unusedIndices()
+{
+    const TempDir dir("full");
+    {
+        const FakeJs5Server server(versionA());
+        const Outcome outcome = mirror(server, dir.path, {});
+        checkSaysRerun(outcome, false, "a full run");
+        checkComplete(dir.path, versionA(), "full run");
+        check(outcome.output.find("leaving out 4 indices that the game does not use: 0,1,3,4\n") != std::string::npos,
+              "the output names the indices left out");
+        check(!fs::exists(indexFile(dir.path, 0)), "there is no file for index 0");
+        check(server.connectionCount() == 1, "the server never had to close the connection");
+    }
+    {
+        const FakeJs5Server server(versionB());
+        checkSaysRerun(mirror(server, dir.path, {}), false, "a full run after an update");
+        checkComplete(dir.path, versionB(), "full run after an update");
+        checkRequests(server.requests(), {kMasterFile, {kMaster, 2}, {2, 1}, {2, 3}, {kMaster, 5}, {5, 4}},
+                      "only new and changed archives");
+    }
+    const auto before = snapshot(dir.path);
+    for (int index : {0, 6, kMaster, -1})
+    {
+        const FakeJs5Server server(versionA());
+        const Outcome outcome = mirror(server, dir.path, {2, index});
+        check(outcome.error == "the game has no index " + std::to_string(index) + "; the ones it has are 2,5",
+              "--indices 2," + std::to_string(index) + " fails: " + outcome.error);
+        checkRequests(server.requests(), {kMasterFile}, "nothing else");
+    }
+    check(snapshot(dir.path) == before, "every file is unchanged, byte for byte");
+}
+
+// Without the CRCs nothing may be left out: the run tries index 0 and fails.
+void shortMasterTable()
+{
+    const TempDir dir("short");
+    Version version = versionA();
+    Bytes &master = version.served.at(kMasterFile);
+    master = rawContainer(Bytes(master.begin() + 5, master.end() - 1));
+    {
+        const FakeJs5Server server(version);
+        const Outcome outcome = mirror(server, dir.path, {});
+        check(!outcome.error.empty(), "a full run fails: " + outcome.error);
+        const Requests &log = server.requests();
+        check(log.size() > 1 && log[1] == FileKey{kMaster, 0}, "it asked for index 0");
+    }
+    const FakeJs5Server server(version);
+    const Outcome outcome = mirror(server, dir.path);
+    check(outcome.error.empty() && outcome.output.find("shorter than expected") != std::string::npos,
+          "selected indices are mirrored, and the output says what is not checked");
+    checkComplete(dir.path, version, "selected indices");
+}
+
+void droppedIndex()
+{
+    for (const bool hasLaterIndex : {true, false})
+    {
+        std::printf(" %s\n", hasLaterIndex ? "listed with CRC 0" : "past the end of the master table");
+        const TempDir dir("dropped");
+        mirrorAll(versionA(), dir.path);
+        Content content = contentB();
+        content.erase(5);
+        if (hasLaterIndex)
+        {
+            content[7][0] = {"new index"};
+        }
+        const Version version = makeVersion(500, content);
+        const FakeJs5Server server(version);
+        const Outcome outcome = mirror(server, dir.path, {});
+        checkSaysRerun(outcome, false, "the run, which a rerun would not change,");
+        checkIndexIs(dir.path, 2, version, "updated");
+        checkIndexIs(dir.path, 5, versionA(), "kept");
+        check(outcome.stats.dropped == std::vector<int>{5} &&
+                  outcome.output.find("the game no longer has index 5.") != std::string::npos,
+              "index 5 is reported");
+    }
+}
+
 void damagedTable()
 {
     const TempDir dir("table");
@@ -1327,6 +1407,9 @@ constexpr Case kCases[] = {
     {"updated after the last table", updatedAfterLastTable},
     {"only some indices", someIndicesOnly},
     {"network failure", networkFailures},
+    {"all indices, some of them not in use", unusedIndices},
+    {"master table without all entries", shortMasterTable},
+    {"index dropped by the game", droppedIndex},
     {"damaged table from the server", damagedTable},
     {"server refuses for good", serverRefusesForGood},
     {"failures that do not stop a run", failuresThatDoNotStop},

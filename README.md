@@ -161,8 +161,8 @@ the server's reference table (CRC-32) are kept, and only the rest is downloaded.
 After a game update, a run **replaces** the old version: archives that changed or are
 no longer listed are removed. To keep an old version, mirror into another folder. If
 the game is updated during a run, or if `--indices` leaves out index files of an older
-version, the last lines of the output say what to run again. A folder that holds the
-game's own cache is refused.
+version, the last lines of the output say what to run again. Indices that the game
+does not use are left out. A folder that holds the game's own cache is refused.
 
 ```sh
 nxtcache-mirror --out ./cache

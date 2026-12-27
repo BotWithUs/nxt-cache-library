@@ -309,14 +309,18 @@ struct MasterTable
 
     [[nodiscard]] int indexCount() const { return bytes[0]; }
 
-    // Empty for an index without a reference table.
+    // False if the table is too short for that layout. Then it says nothing about an index.
+    [[nodiscard]] bool hasEntries() const { return bytes.size() >= 1 + static_cast<size_t>(indexCount()) * 80; }
+
+    // Empty for an index without a reference table, which the table lists with CRC 0. The
+    // server closes the connection when it is asked for one. Only if hasEntries().
     [[nodiscard]] std::optional<uint32_t> refTableCrc(int indexId) const
     {
-        const size_t at = 1 + static_cast<size_t>(indexId) * 80;
-        if (indexId >= indexCount() || at + 4 > bytes.size())
+        if (indexId < 0 || indexId >= indexCount())
         {
             return std::nullopt;
         }
+        const size_t at = 1 + static_cast<size_t>(indexId) * 80;
         const uint32_t crc = static_cast<uint32_t>(bytes[at]) << 24 | static_cast<uint32_t>(bytes[at + 1]) << 16 |
                              static_cast<uint32_t>(bytes[at + 2]) << 8 | static_cast<uint32_t>(bytes[at + 3]);
         return crc != 0 ? std::optional(crc) : std::nullopt;
@@ -484,15 +488,13 @@ void mirrorOneIndex(Connection &connection, const std::filesystem::path &outDir,
     mirrorArchives(db.get(), connection, index, current, ioStats);
 }
 
-// The indices in outDir whose stored reference table is not the one the master table
-// names: not part of this run and older, or downloaded after an update during it.
-std::vector<int> findOtherVersions(const std::filesystem::path &outDir, const MasterTable &master)
+// Reports the indices in outDir whose stored reference table is not the one the master
+// table names: not part of this run and older, or downloaded after an update during it.
+void findOtherVersions(const std::filesystem::path &outDir, const MasterTable &master, MirrorStats &ioStats)
 {
-    std::vector<int> others;
-    for (int n = 0; n < master.indexCount(); n++)
+    for (int n = 0; n < kJs5Master && master.hasEntries(); n++)
     {
-        const std::optional<uint32_t> expected = master.refTableCrc(n);
-        if (!expected || !std::filesystem::exists(indexPath(outDir, n)))
+        if (!std::filesystem::exists(indexPath(outDir, n)))
         {
             continue;
         }
@@ -502,12 +504,30 @@ std::vector<int> findOtherVersions(const std::filesystem::path &outDir, const Ma
             continue;
         }
         const std::vector<uint8_t> table = readRefTable(db.get(), n);
-        if (!table.empty() && containerCrc(table.data(), table.size()) != *expected)
+        if (table.empty())
         {
-            others.push_back(n);
+            continue;
+        }
+        const std::optional<uint32_t> expected = master.refTableCrc(n);
+        if (!expected)
+        {
+            ioStats.dropped.push_back(n);
+        }
+        else if (containerCrc(table.data(), table.size()) != *expected)
+        {
+            ioStats.otherVersions.push_back(n);
         }
     }
-    return others;
+}
+
+std::string joined(const std::vector<int> &indices)
+{
+    std::string out;
+    for (int n : indices)
+    {
+        out += (out.empty() ? "" : ",") + std::to_string(n);
+    }
+    return out;
 }
 
 void printResult(const MirrorStats &stats)
@@ -521,31 +541,53 @@ void printResult(const MirrorStats &stats)
     }
     if (!stats.otherVersions.empty())
     {
-        std::cout << "MIXED VERSIONS: the master table is of another version than index ";
-        for (size_t i = 0; i < stats.otherVersions.size(); i++)
-        {
-            std::cout << (i == 0 ? "" : ",") << stats.otherVersions[i];
-        }
-        std::cout << ". If this run covered them, the game was updated meanwhile: run the same command again. "
+        std::cout << "MIXED VERSIONS: the master table is of another version than index "
+                  << joined(stats.otherVersions)
+                  << ". If this run covered them, the game was updated meanwhile: run the same command again. "
                      "Otherwise mirror them too.\n";
+    }
+    if (!stats.dropped.empty())
+    {
+        std::cout << "MIXED VERSIONS: the game no longer has index " << joined(stats.dropped)
+                  << ". Its js5-<N>.jcache is of an older version and is not updated any more; delete it if you "
+                     "do not need it.\n";
     }
 }
 
-// Resolves the concrete index list: an explicit --indices selection, else every
-// index id 0..indexCount-1 the master advertised.
-std::vector<int> resolveIndexList(const MirrorOptions &opts, int indexCount)
+// The indices to mirror: an explicit --indices selection, else each one that has a
+// reference table. Throws if a selected one has none.
+std::vector<int> resolveIndexList(const MirrorOptions &opts, const MasterTable &master)
 {
-    if (!opts.indices.empty())
+    if (!master.hasEntries())
     {
-        return opts.indices;
+        std::cout << "the master table is shorter than expected: it cannot tell which indices are in use or of "
+                     "another version\n";
     }
-    std::vector<int> all;
-    all.reserve(static_cast<std::size_t>(indexCount));
-    for (int n = 0; n < indexCount; n++)
+    std::vector<int> used;
+    std::vector<int> unused;
+    for (int n = 0; n < master.indexCount(); n++)
     {
-        all.push_back(n);
+        const bool isUnused = master.hasEntries() && !master.refTableCrc(n);
+        (isUnused ? unused : used).push_back(n);
     }
-    return all;
+    if (opts.indices.empty())
+    {
+        if (!unused.empty())
+        {
+            std::cout << "leaving out " << unused.size() << " indices that the game does not use: " << joined(unused)
+                      << "\n";
+        }
+        return used;
+    }
+    for (int n : opts.indices)
+    {
+        if (master.hasEntries() && !master.refTableCrc(n))
+        {
+            throw std::runtime_error("the game has no index " + std::to_string(n) + "; the ones it has are " +
+                                     joined(used));
+        }
+    }
+    return opts.indices;
 }
 
 }  // namespace
@@ -561,7 +603,7 @@ MirrorStats runMirror(const MirrorOptions &opts, const js5::ServerConfig &config
     const MasterTable master(getFileWithRetry(connection, kJs5Master, kJs5Master));
     std::cout << "master advertises " << master.indexCount() << " content indices\n";
 
-    std::vector<int> indices = resolveIndexList(opts, master.indexCount());
+    std::vector<int> indices = resolveIndexList(opts, master);
     std::cout << "mirroring " << indices.size() << " index(es) into " << outDir.string() << "\n";
 
     // An older master table stays until the indices are done, so that a run that gets no
@@ -573,7 +615,7 @@ MirrorStats runMirror(const MirrorOptions &opts, const js5::ServerConfig &config
         mirrorOneIndex(connection, outDir, n, stats);
     }
     storeMaster(outDir, master, true);
-    stats.otherVersions = findOtherVersions(outDir, master);
+    findOtherVersions(outDir, master, stats);
     printResult(stats);
     return stats;
 }
