@@ -19,7 +19,7 @@ struct MirrorStats
     long failed = 0;
     long changed = 0;                // not stored: updated on the server during the run
     std::vector<int> otherVersions;  // indices on disk that are not of the master table's version
-    std::vector<int> dropped;        // indices on disk that the game no longer has
+    std::vector<int> dropped;        // indices on disk that the master table does not have
 
     [[nodiscard]] bool isRerunNeeded() const { return failed > 0 || changed > 0 || !otherVersions.empty(); }
 };

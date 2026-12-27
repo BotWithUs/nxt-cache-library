@@ -500,13 +500,7 @@ class TempDir
 public:
     const fs::path path;
 
-    explicit TempDir(const std::string &name)
-        : path(fs::temp_directory_path() /
-               ("nxtcache-mirror-" + name + "-" +
-                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
-    {
-        fs::create_directories(path);
-    }
+    explicit TempDir(const std::string &name) : path(create(name)) {}
 
     ~TempDir()
     {
@@ -516,6 +510,21 @@ public:
 
     TempDir(const TempDir &) = delete;
     TempDir &operator=(const TempDir &) = delete;
+
+private:
+    // Several runs of this test at once may ask for the same name: only one of them gets it.
+    static fs::path create(const std::string &name)
+    {
+        while (true)
+        {
+            const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+            fs::path dir = fs::temp_directory_path() / ("nxtcache-mirror-" + name + "-" + std::to_string(now));
+            if (fs::create_directory(dir))
+            {
+                return dir;
+            }
+        }
+    }
 };
 
 struct Outcome
@@ -1058,7 +1067,7 @@ void droppedIndex()
         checkIndexIs(dir.path, 2, version, "updated");
         checkIndexIs(dir.path, 5, versionA(), "kept");
         check(outcome.stats.dropped == std::vector<int>{5} &&
-                  outcome.output.find("the game no longer has index 5.") != std::string::npos,
+                  outcome.output.find("the master table of this run has no index 5.") != std::string::npos,
               "index 5 is reported");
     }
 }
@@ -1217,6 +1226,23 @@ void otherFormsOfForeignFiles()
         checkRefused(dir.path, "not a database");
     }
     {
+        const TempDir dir("one-table");
+        execute(indexFile(dir.path, 5), "CREATE TABLE cache" + kGameColumns +
+                                            "; CREATE TABLE cache_index (key INTEGER PRIMARY KEY, data BLOB)");
+        checkRefused(dir.path, "only one of two tables is foreign");
+    }
+    {
+        // More tables than the first page can list. Without secure_delete it would keep old texts.
+        const TempDir dir("many-tables");
+        std::string sql;
+        for (int i = 0; i < 200; i++)
+        {
+            sql += "CREATE TABLE t" + std::to_string(i) + kGameColumns + ";";
+        }
+        execute(indexFile(dir.path, 5), "PRAGMA secure_delete=ON; BEGIN;" + sql + "COMMIT");
+        checkRefused(dir.path, "200 foreign tables");
+    }
+    {
         // The tables are only in the write-ahead log while the database is open.
         const TempDir source("wal-source");
         const TempDir dir("wal");
@@ -1230,6 +1256,21 @@ void otherFormsOfForeignFiles()
         sqlite3_close(db);
         checkRefused(dir.path, "write-ahead log");
     }
+}
+
+// Only the list of tables counts, not what the archives hold.
+void archiveThatNamesATable()
+{
+    const TempDir dir("text-in-archive");
+    Content content = contentA();
+    content[2][0] = {"CREATE TABLE other(x)"};
+    const Version version = makeVersion(600, content);
+    mirrorAll(version, dir.path);
+    const Bytes file = readFile(indexFile(dir.path, 2));
+    const std::string name = "CREATE TABLE other";
+    const auto at = std::search(file.begin(), file.end(), name.begin(), name.end());
+    check(at != file.end() && at - file.begin() < 65536, "the text is near the start of the file");
+    rerunReaches(dir.path, version);
 }
 
 void unrelatedFilesAreIgnored()
@@ -1418,6 +1459,7 @@ constexpr Case kCases[] = {
     {"the game's own cache with a pending journal", pendingGameFileIsRefused},
     {"own cache with a pending journal", pendingOwnFileIsResumed},
     {"other forms of foreign files", otherFormsOfForeignFiles},
+    {"archive that names a table", archiveThatNamesATable},
     {"unrelated files in the folder", unrelatedFilesAreIgnored},
     {"killed at every write", killedAtEveryWrite},
     {"killed between two commits", killedBetweenCommits},

@@ -548,9 +548,9 @@ void printResult(const MirrorStats &stats)
     }
     if (!stats.dropped.empty())
     {
-        std::cout << "MIXED VERSIONS: the game no longer has index " << joined(stats.dropped)
-                  << ". Its js5-<N>.jcache is of an older version and is not updated any more; delete it if you "
-                     "do not need it.\n";
+        std::cout << "MIXED VERSIONS: the master table of this run has no index " << joined(stats.dropped)
+                  << ". Its js5-<N>.jcache comes from an older version or from another game (live or beta) and is "
+                     "not updated by this run.\n";
     }
 }
 
