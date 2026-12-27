@@ -248,6 +248,7 @@ endif()
 if(NXTCACHE_BUILD_MIRROR) # build-mirror
 	set(nxtcache-mirror_SOURCES
 		cmake.toml
+		"src/mirror/Mirror.cpp"
 		"src/mirror/main.cpp"
 	)
 
