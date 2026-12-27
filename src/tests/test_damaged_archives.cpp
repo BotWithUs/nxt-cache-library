@@ -1255,6 +1255,7 @@ std::vector<Damaged> damagedFileTables()
         {"ends-before-the-data", zlbContainer(table(1, {17, 20, 30, 36}))},
         {"cut-short", zlbContainer(Bytes{1, 0, 0, 0, 0, 0, 0})},
         {"cut-inside-the-table", zlbContainer(Bytes{1, 0, 0, 0, 17, 0, 0, 0, 20})},
+        {"without-files", zlbContainer(Bytes{1, 0, 0, 0, 5})},
         {"empty", zlbContainer(Bytes{})},
     };
 }
@@ -1270,6 +1271,7 @@ void damagedFileTable(const Bytes &container)
         expectThrow([&] { cache.archive(kEnumIndex, kMultiArchive); }, "index 17 archive 2",
                     "RSCache::archive, attempt " + std::to_string(attempt));
     }
+    check(peakMegabytes() < 500, "peak memory " + std::to_string(peakMegabytes()) + " MB");
     const CacheHandle handle(nxt_cache_open_local(files.path().c_str()));
     expectApiErrors(handle.get(), archiveCalls(kMultiArchive));
     // Empty files are valid, also first and last.
@@ -1308,11 +1310,13 @@ std::vector<Outdated> outdatedArchives()
         {"one-file-held-in-a-table", 2, zlbContainer(localArchive({other})), {other, {}}},
         {"one-file-more", 2, zlbContainer(localArchive({lure, other, third})), {lure, other}},
         {"two-files-more", 2, zlbContainer(localArchive({lure, other, third, third})), {lure, other}},
-        {"one-file-listed", 1, zlbContainer(localArchive({lure, other, third})), {lure}},
+        {"one-file-listed-two-held", 1, zlbContainer(localArchive({lure, other})), {lure}},
+        {"one-file-listed-three-held", 1, zlbContainer(localArchive({lure, other, third})), {lure}},
         {"one-file-that-looks-like-a-table", 1, zlbContainer(tableLike), {tableLike}},
         {"one-file-in-a-js5-container", 1, js5Container(kGzip, localArchive({lure, other})), {localArchive({lure, other})}},
         {"no-file-listed", 0, zlbContainer(localArchive({lure, other})), {}},
         {"no-file-listed-one-held", 0, zlbContainer(other), {}},
+        {"no-file-listed-one-held-that-starts-with-1", 0, zlbContainer({1, 2, 3}), {}},
     };
 }
 
