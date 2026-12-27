@@ -251,6 +251,20 @@ add_test(NAME multiloc_doors COMMAND nxtcache-multiloc-doors-test)
 set_tests_properties(multiloc_doors PROPERTIES SKIP_RETURN_CODE 77)
 """
 
+# Which wall placements count as doors, on hand-built loc and map records run
+# through the production decoders (no cache, no network).
+[target.nxtcache-door-detection-test]
+condition = "build-tests"
+type = "executable"
+sources = ["src/tests/test_door_detection.cpp"]
+include-directories = ["src"]
+link-libraries = ["NXTCache"]
+compile-features = ["cxx_std_20"]
+cmake-after = """
+enable_testing()
+add_test(NAME door_detection COMMAND nxtcache-door-detection-test)
+"""
+
 # Every config of every Types.h decoder in a real cache must end on opcode 0 with no
 # unknown opcode and no overrun; prints the per-type audit table.
 # Exit 77 = cache absent (SKIPPED).

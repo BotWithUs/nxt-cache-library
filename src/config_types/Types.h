@@ -138,6 +138,9 @@ public:
     int mapAreaId{-1};
     int cursors[6]{-1, -1, -1, -1, -1, -1};
     bool isMembers{};
+    // The record carries interactType (opcode 19). Without it interactType reads 0 too,
+    // but that 0 is only a default: a loc with an option and no opcode 19 is clickable.
+    bool hasInteractType{};
     // The first opcode decode() did not recognise and stopped at, or -1.
     int unknownOpcode{-1};
 

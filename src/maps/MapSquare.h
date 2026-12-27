@@ -47,7 +47,7 @@ enum ClipFlag : uint32_t
 // macros in the C ABI; keep the numeric values in lock-step.
 enum class CrossingKind : uint8_t
 {
-    Door        = 0,  // shape 0-3/9 wall with interactType + an option ("Open"/"Enter")
+    Door        = 0,  // shape 0-3/9 wall that doorOptionIndex() accepts ("Open"/"Enter")
     ClimbOver   = 1,  // climb-over / cross / squeeze / jump shortcut (same-plane)
     PlaneChange = 2,  // ladder / stair: a climb-up/down option (vertical)
     Agility     = 3,  // agility-cursor shortcut
@@ -143,7 +143,9 @@ const LocationType *resolveActiveLoc(CacheSource &source, DefCache &defs,
 // in the square. Collision (walls, footprint, solidity, interactType) comes from
 // the placed def; whether a placement is a crossing, and which option it clicks,
 // comes from resolveActiveLoc's active variant, because a multiloc's options live
-// on its transforms. Crossing::objectId stays the placed (base) id, which is the
+// on its transforms. When the placed def carries no interactType (opcode 19), the
+// active variant's name, its options and an interactType of 0 of its own decide
+// whether the placement is a door. Crossing::objectId stays the placed (base) id, which is the
 // id the server knows the loc by. The clip-only path (outCrossings == nullptr)
 // writes the same clip grid as the path that collects crossings.
 bool buildMapSquareClip(CacheSource &source, int squareX, int squareY,
