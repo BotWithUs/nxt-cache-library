@@ -1245,7 +1245,6 @@ std::vector<Damaged> damagedFileTables()
         return out;
     };
     return {
-        {"first-byte-wrong", js5Container(kGzip, table(9, {17, 20, 30, 37}))},
         {"offsets-go-back", zlbContainer(table(1, {17, 30, 20, 37}))},
         {"offset-negative", zlbContainer(table(1, {17, 0xFFFFFFF0u, 30, 37}))},
         {"first-offset-negative", zlbContainer(table(1, {0xFFFFFFF1u, 20, 30, 37}))},
@@ -1281,6 +1280,24 @@ void damagedFileTable(const Bytes &container)
               readAll(repaired, 2).empty() && repaired.loaded,
           "after a repair the same cache reads it");
     expectApiSuccess(handle.get(), {archiveCalls(kMultiArchive).back()});
+}
+
+// Only the game's own container can hold a single file for several listed ones. In any
+// other, data without a file table must not come back as the first file.
+void fileTableInOtherContainer()
+{
+    Bytes data = localArchive({enumRecord(), enumRecord(), enumRecord()});
+    data[0] = 9;
+    TempCache cache("other-container");
+    cache.fillEnums(zlbContainer(enumRecord()));
+    cache.putArchive(kEnumIndex, kMultiArchive, js5Container(kGzip, data));
+    Index index(kEnumIndex, cache.file(kEnumIndex).string());
+    Archive &archive = index.archive(kMultiArchive);
+    check(!archive.loaded, "not loaded");
+    for (int file = 0; file < 3; file++)
+    {
+        check(readAll(archive, file).empty(), "file " + std::to_string(file) + " has no bytes");
+    }
 }
 
 // An intact archive that is older than the reference table, as in a cache that the game
@@ -1437,6 +1454,7 @@ std::vector<Case> allCases()
     {
         cases.push_back({"file-table-" + damaged.name, [damaged] { damagedFileTable(damaged.container); }});
     }
+    cases.push_back({"file-table-in-another-container", fileTableInOtherContainer});
     for (const Outdated &outdated : outdatedArchives())
     {
         cases.push_back({"index-outdated-" + outdated.name, [outdated] { indexOutdatedArchive(outdated); }});
