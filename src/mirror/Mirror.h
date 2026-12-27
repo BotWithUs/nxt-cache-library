@@ -15,10 +15,16 @@ struct MirrorOptions
 struct MirrorStats
 {
     long downloaded = 0;
-    long skipped = 0;
+    long skipped = 0;  // already stored and current
     long failed = 0;
+    long changed = 0;                // not stored: updated on the server during the run
+    std::vector<int> otherVersions;  // indices on disk that are not of the master table's version
+
+    [[nodiscard]] bool isRerunNeeded() const { return failed > 0 || changed > 0 || !otherVersions.empty(); }
 };
 
-// Mirrors the cache that the JS5 server in `config` serves into opts.outDir. Throws
-// std::runtime_error when the run cannot go on; what it committed until then stays.
+// Mirrors the cache that the JS5 server in `config` serves into opts.outDir. At every
+// commit, each stored archive that the stored reference table lists is as the table says.
+// Throws std::runtime_error when the folder holds another kind of cache (nothing is
+// changed) and when the run cannot go on (what it committed until then stays).
 MirrorStats runMirror(const MirrorOptions &opts, const js5::ServerConfig &config);

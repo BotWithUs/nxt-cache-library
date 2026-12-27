@@ -16,10 +16,14 @@
 //   (255,N)   ref table    -> js5-N.jcache,   cache_index, key=N
 //   (N,A)     archive       -> js5-N.jcache,   cache,       key=A
 //
-// Resumable: an archive already present in `cache` is skipped, so a re-run
-// continues where it left off. Robust: a getFile network hiccup reconnects and
-// retries before giving up on that file. Transactional: archive inserts are
-// committed in batches per index for speed and crash-safety.
+// Resumable: a stored archive whose CRC-32 is the one in the server's current
+// reference table is skipped, so a re-run continues where it left off. After a game
+// update it replaces the table and removes the archives that changed or are no longer
+// listed, in one transaction, and downloads what is missing: the files never mix
+// versions within an index. Robust: a getFile network hiccup reconnects and retries
+// before giving up on that file. Transactional: archive inserts are committed in
+// batches per index for speed and crash-safety. A folder with the game's own cache is
+// refused.
 
 #include "network/Js5Compression.h"
 #include "mirror/Mirror.h"
@@ -61,7 +65,8 @@ void usage(const char *prog)
         << "  --beta             Use the beta JS5 endpoint/config\n"
         << "  --help             Show this message\n\n"
         << "Always mirrors the master (255,255) and each index's reference table.\n"
-        << "Resumable: existing archives are skipped, so re-running is safe.\n";
+        << "Resumable: a re-run keeps the archives that are still current and downloads the rest.\n"
+        << "After a game update it replaces the old version. To keep that, use another --out.\n";
 }
 
 bool parseIntList(const std::string &s, std::vector<int> &out)
