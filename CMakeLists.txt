@@ -426,6 +426,7 @@ if(NXTCACHE_BUILD_TESTS) # build-tests
 	set(CMKR_TARGET nxtcache-low-memory-test)
 	enable_testing()
 	add_test(NAME low_memory COMMAND nxtcache-low-memory-test)
+	set_tests_properties(low_memory PROPERTIES SKIP_RETURN_CODE 77)
 
 endif()
 # Target: nxtcache-varp-test

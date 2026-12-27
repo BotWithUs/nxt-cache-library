@@ -50,10 +50,15 @@ typedef int             nxt_result;
    damaged (it does not decompress, or its table of files or archives is wrong) is an
    error, never NXT_ERR_NOT_FOUND: that code means the cache does not hold the entry.
    Most calls return NXT_ERR_DECODE for it. The calls for raw files, archive and type
-   ids, the gameval index version, varps, stats and ClientScripts return NXT_ERR_IO.
+   ids, the gameval index version, single varps, stats and ClientScripts return
+   NXT_ERR_IO.
    nxt_last_error() names the index and archive. Nothing damaged is kept: once the
    cache is repaired, the same handle reads it. A call that runs out of memory may use
-   the same codes, with a message about the allocation instead. */
+   the same codes, with a message about the allocation instead.
+
+   A cache the game has not finished updating is not damaged. An archive that is still
+   older than the reference table is read by position: a listed file it does not hold is
+   absent, and a file can come back under the id of a neighbour, without an error. */
 
 /* ---- Lifecycle ---------------------------------------------------------- */
 

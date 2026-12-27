@@ -2,7 +2,9 @@
 // failing once. Compiles the library sources in, instead of linking the library, so that
 // the operator new below is the one they use. No game cache, no network.
 //
-// Exit codes: 0 all checks passed, 1 a check failed.
+// Exit codes: 0 all checks passed, 1 a check failed, 77 not run: a debug build. There the
+// containers of MSVC's library allocate where they must not throw, so that a failing
+// allocation ends the process.
 
 #include "core/Index.h"
 #include "core/RSBuffer.h"
@@ -199,11 +201,11 @@ Bytes referenceTable()
 
 const Bytes kSingleFile(3000, 0x5A);
 
-// Byte 1, three offsets, then files of 2, 0 and 3 bytes.
+// Byte 1, the offsets of files of 2, 0 and 3 bytes and of the end, then the files.
 Bytes threeFiles()
 {
     Bytes out{1};
-    for (size_t offset : {13, 15, 15})
+    for (size_t offset : {17, 19, 19, 22})
     {
         putU32(out, offset);
     }
@@ -424,6 +426,10 @@ void testContainer(const std::string &name, Pack &&pack)
 
 int main()
 {
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+    std::fprintf(stderr, "SKIPPED: needs a build without iterator debugging\n");
+    return 77;
+#endif
     // Index reports through stdout. The first line also makes the C library allocate its
     // buffer now, outside the checks.
     std::printf("low memory test\n");

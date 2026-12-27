@@ -75,7 +75,7 @@ private:
 
     char readArchiveBlob(int archiveId, RSBuffer &buffer);
 
-    static char decodeArchiveBlob(Archive &archive, RSBuffer &buffer);
+    static char decodeArchiveBlob(Archive &archive, RSBuffer &buffer, bool isGameContainer);
 
     static char decompress(RSBuffer &buffer);
 };

@@ -186,6 +186,7 @@ compile-features = ["cxx_std_20"]
 cmake-after = """
 enable_testing()
 add_test(NAME low_memory COMMAND nxtcache-low-memory-test)
+set_tests_properties(low_memory PROPERTIES SKIP_RETURN_CODE 77)
 """
 
 # Ground-truth varp tests against a real cache (ctest -C Release). Exit 77 =

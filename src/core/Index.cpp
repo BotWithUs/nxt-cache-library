@@ -6,6 +6,7 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -131,7 +132,8 @@ Archive &Index::archive(int archiveId)
     }
 
     const bool isStored = buffer.size() != 0;
-    err = decodeArchiveBlob(archive, buffer);
+    const bool isGameContainer = isStored && buffer.canRead(4) && std::memcmp(buffer.buffer, "ZLB\x01", 4) == 0;
+    err = decodeArchiveBlob(archive, buffer, isGameContainer);
     if (err != 0)
     {
         archive.isDamaged = isStored && (err == FAILED_DECOMPRESSION || err == ARCHIVE_BAD_FILE_TABLE);
@@ -497,7 +499,61 @@ char Index::decompress(RSBuffer &buffer)
     return FAILED_DECOMPRESSION;
 }
 
-char Index::decodeArchiveBlob(Archive &archive, RSBuffer &buffer)
+namespace
+{
+
+// Where each file an archive holds starts, and where the last one ends.
+using FileBounds = std::vector<size_t>;
+
+// The archive's own file table: byte 1, then the bounds as 4-byte offsets, the last one
+// being the size of the data. Empty when the data does not start with an intact one.
+FileBounds readFileTable(const RSBuffer &data)
+{
+    RSBuffer reader(data.buffer, data.size());
+    if (reader.readUnsignedByte() != 1)
+    {
+        return {};
+    }
+    const auto readOffset = [&reader] { return static_cast<size_t>(static_cast<uint32_t>(reader.readInt())); };
+    // The first file starts where the table ends, which tells how long the table is.
+    const size_t tableEnd = readOffset();
+    if (tableEnd < 9 || tableEnd % 4 != 1 || tableEnd > data.size())
+    {
+        return {};
+    }
+    FileBounds bounds{tableEnd};
+    bounds.reserve((tableEnd - 1) / 4);
+    while (reader.readPosition < tableEnd)
+    {
+        const size_t offset = readOffset();
+        if (offset < bounds.back())
+        {
+            return {};
+        }
+        bounds.push_back(offset);
+    }
+    return bounds.back() == data.size() ? bounds : FileBounds{};
+}
+
+// Hands the held files to the listed ids in order. While the game updates a cache, an
+// archive can still be older than the reference table and hold another number of files:
+// a listed file that it does not hold gets no bytes, and files past the listed ones are
+// dropped.
+void keepListedFiles(Archive &archive, const RSBuffer &data, const FileBounds &bounds)
+{
+    const size_t held = bounds.size() - 1;
+    size_t position = 0;
+    for (int fileId : archive.fileIds)
+    {
+        archive.files[fileId].fileOffset = static_cast<int>(bounds[std::min(position, held)]);
+        position++;
+    }
+    archive.data.writeFully(data.buffer, bounds[std::min(position, held)]);
+}
+
+}  // namespace
+
+char Index::decodeArchiveBlob(Archive &archive, RSBuffer &buffer, bool isGameContainer)
 {
     auto err = Index::decompress(buffer);
     if (err != DECOMPRESSION_OK)
@@ -506,31 +562,23 @@ char Index::decodeArchiveBlob(Archive &archive, RSBuffer &buffer)
     }
     if (archive.fileIds.size() == 1)
     {
-        for (const auto &item: archive.fileIds)
-        {
-            archive.files[item].fileOffset = 0;
-        }
+        // Stored without a file table, unless the archive held more files back then.
+        const FileBounds table = isGameContainer ? readFileTable(buffer) : FileBounds{};
+        keepListedFiles(archive, buffer, table.size() > 2 ? table : FileBounds{0, buffer.size()});
+        return 0;
     }
-    else
+    FileBounds bounds = readFileTable(buffer);
+    if (bounds.empty())
     {
-        unsigned char first = buffer.readUnsignedByte();
-        if (first != 1)
+        // One without a table held a single file back then. A table starts with 1; a
+        // changed byte does not explain another start, the container has a checksum.
+        const bool isSingleFile = isGameContainer && buffer.size() != 0 && buffer.buffer[0] != 1;
+        if (!isSingleFile && !archive.fileIds.empty())
         {
             return ARCHIVE_BAD_FILE_TABLE;
         }
-        // Each file ends where the next one starts, the last one at the end of the data.
-        int previous = 0;
-        for (const auto &item: archive.fileIds)
-        {
-            const int offset = buffer.readInt();
-            if (buffer.hasOverrun || offset < previous || static_cast<size_t>(offset) > buffer.size())
-            {
-                return ARCHIVE_BAD_FILE_TABLE;
-            }
-            archive.files[item].fileOffset = offset;
-            previous = offset;
-        }
+        bounds = {0, buffer.size()};
     }
-    archive.data.writeFully(buffer.buffer, buffer.capacity);
+    keepListedFiles(archive, buffer, bounds);
     return 0;
 }

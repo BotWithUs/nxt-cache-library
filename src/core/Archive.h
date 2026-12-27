@@ -18,7 +18,8 @@ public:
     int uncompressedSize{};
     bool loaded = false;
     // The last read found stored data that does not decompress, or whose file table
-    // is wrong. Stays false when nothing is stored for the archive.
+    // is wrong. Stays false when nothing is stored for the archive, and when the stored
+    // data is intact but older than the reference table.
     bool isDamaged = false;
     char whirlpool[64]{};
     std::multiset<int> fileIds;

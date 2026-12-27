@@ -450,15 +450,16 @@ Bytes referenceTable(const std::vector<int> &fileCounts, int archiveStep = 1, in
     return out;
 }
 
-// The local multi-file layout: byte 1, one offset per file, the files.
+// The local multi-file layout: byte 1, the offset of each file and of the end, the files.
 Bytes localArchive(const std::vector<Bytes> &files)
 {
     Bytes out{1};
-    size_t offset = 1 + 4 * files.size();
+    size_t offset = 1 + 4 * (files.size() + 1);
+    putU32(out, static_cast<uint32_t>(offset));
     for (const Bytes &file : files)
     {
-        putU32(out, static_cast<uint32_t>(offset));
         offset += file.size();
+        putU32(out, static_cast<uint32_t>(offset));
     }
     for (const Bytes &file : files)
     {
@@ -1244,20 +1245,25 @@ std::vector<Damaged> damagedFileTables()
         return out;
     };
     return {
-        {"first-byte-wrong", table(9, {13, 20, 30})},
-        {"offsets-go-back", table(1, {20, 13, 30})},
-        {"offset-negative", table(1, {0xFFFFFFF0u, 13, 30})},
-        {"offset-past-the-end", table(1, {13, 20, 34})},
-        {"cut-short", Bytes{1, 0, 0, 0, 0, 0, 0}},
-        {"empty", Bytes{}},
+        {"first-byte-wrong", js5Container(kGzip, table(9, {17, 20, 30, 37}))},
+        {"offsets-go-back", zlbContainer(table(1, {17, 30, 20, 37}))},
+        {"offset-negative", zlbContainer(table(1, {17, 0xFFFFFFF0u, 30, 37}))},
+        {"first-offset-negative", zlbContainer(table(1, {0xFFFFFFF1u, 20, 30, 37}))},
+        {"first-offset-inside-the-table", zlbContainer(table(1, {16, 20, 30, 37}))},
+        {"first-offset-too-small", zlbContainer(table(1, {5, 20, 30, 37}))},
+        {"offset-past-the-end", zlbContainer(table(1, {17, 20, 30, 38}))},
+        {"ends-before-the-data", zlbContainer(table(1, {17, 20, 30, 36}))},
+        {"cut-short", zlbContainer(Bytes{1, 0, 0, 0, 0, 0, 0})},
+        {"cut-inside-the-table", zlbContainer(Bytes{1, 0, 0, 0, 17, 0, 0, 0, 20})},
+        {"empty", zlbContainer(Bytes{})},
     };
 }
 
-void damagedFileTable(const Bytes &payload)
+void damagedFileTable(const Bytes &container)
 {
     TempCache files("file-table");
     files.fillEnums(zlbContainer(enumRecord()));
-    files.putArchive(kEnumIndex, kMultiArchive, zlbContainer(payload));
+    files.putArchive(kEnumIndex, kMultiArchive, container);
     RSCache cache(files.path());
     for (int attempt = 1; attempt <= 2; attempt++)
     {
@@ -1267,18 +1273,110 @@ void damagedFileTable(const Bytes &payload)
     const CacheHandle handle(nxt_cache_open_local(files.path().c_str()));
     expectApiErrors(handle.get(), archiveCalls(kMultiArchive));
     // Empty files are valid, also first and last.
-    Bytes good{1};
-    for (uint32_t offset : {13u, 13u, 16u})
-    {
-        putU32(good, offset);
-    }
-    append(good, {0, 0, 0});
-    files.putArchive(kEnumIndex, kMultiArchive, zlbContainer(good));
+    files.putArchive(kEnumIndex, kMultiArchive, zlbContainer(localArchive({{}, {0, 0, 0}, {}})));
     Archive &repaired = cache.archive(kEnumIndex, kMultiArchive);
     check(readAll(repaired, 0).empty() && readAll(repaired, 1) == Bytes{0, 0, 0} &&
               readAll(repaired, 2).empty() && repaired.loaded,
           "after a repair the same cache reads it");
     expectApiSuccess(handle.get(), {archiveCalls(kMultiArchive).back()});
+}
+
+// An intact archive that is older than the reference table, as in a cache that the game
+// has not finished updating: the table lists another number of files than it holds.
+struct Outdated
+{
+    std::string name;
+    int listed;
+    Bytes container;
+    std::vector<Bytes> files;  // what each listed file has to read as; empty: absent
+};
+
+std::vector<Outdated> outdatedArchives()
+{
+    // Its first four bytes would pass for one more offset, that of the first of two files.
+    const Bytes lure{0, 0, 0, 13};
+    const Bytes other = enumRecord();
+    const Bytes third{0, 7, 7};
+    // Two offsets that would pass for a table of one file, but it is the file.
+    const Bytes tableLike = localArchive({{0, 0}});
+    return {
+        {"same-count", 2, zlbContainer(localArchive({lure, other})), {lure, other}},
+        {"one-file-fewer", 3, zlbContainer(localArchive({lure, other})), {lure, other, {}}},
+        {"two-files-fewer", 4, zlbContainer(localArchive({lure, other})), {lure, other, {}, {}}},
+        {"many-files-fewer", 200, zlbContainer(localArchive({lure, other})), {lure, other}},
+        {"one-file-held", 3, zlbContainer(other), {other, {}, {}}},
+        {"one-file-held-in-a-table", 2, zlbContainer(localArchive({other})), {other, {}}},
+        {"one-file-more", 2, zlbContainer(localArchive({lure, other, third})), {lure, other}},
+        {"two-files-more", 2, zlbContainer(localArchive({lure, other, third, third})), {lure, other}},
+        {"one-file-listed", 1, zlbContainer(localArchive({lure, other, third})), {lure}},
+        {"one-file-that-looks-like-a-table", 1, zlbContainer(tableLike), {tableLike}},
+        {"one-file-in-a-js5-container", 1, js5Container(kGzip, localArchive({lure, other})), {localArchive({lure, other})}},
+        {"no-file-listed", 0, zlbContainer(localArchive({lure, other})), {}},
+        {"no-file-listed-one-held", 0, zlbContainer(other), {}},
+    };
+}
+
+void outdatedFiles(TempCache &files, const Outdated &outdated)
+{
+    files.fillEnums(zlbContainer(enumRecord()));
+    files.putReference(kEnumIndex, zlbContainer(referenceTable({1, 1, outdated.listed})));
+    files.putArchive(kEnumIndex, kMultiArchive, outdated.container);
+}
+
+void indexOutdatedArchive(const Outdated &outdated)
+{
+    TempCache cache("outdated");
+    outdatedFiles(cache, outdated);
+    Index index(kEnumIndex, cache.file(kEnumIndex).string());
+    Archive &archive = index.archive(kMultiArchive);
+    check(archive.loaded && !archive.isDamaged, "loaded, and not damaged");
+    int wrong = 0;
+    for (int file = 0; file < outdated.listed + 3; file++)
+    {
+        const auto at = static_cast<size_t>(file);
+        wrong += readAll(archive, file) != (at < outdated.files.size() ? outdated.files[at] : Bytes{});
+    }
+    check(wrong == 0, std::to_string(wrong) + " files with wrong bytes");
+}
+
+void apiOutdatedArchive(const Outdated &outdated)
+{
+    TempCache files("api-outdated");
+    outdatedFiles(files, outdated);
+    const CacheHandle handle(nxt_cache_open_local(files.path().c_str()));
+    size_t held = 0;
+    int wrongRaw = 0;
+    int wrongJson = 0;
+    for (int file = 0; file < outdated.listed + 3; file++)
+    {
+        const auto at = static_cast<size_t>(file);
+        const Bytes expected = at < outdated.files.size() ? outdated.files[at] : Bytes{};
+        held += !expected.empty();
+        const nxt_result expectedCode = expected.empty() ? NXT_ERR_NOT_FOUND : NXT_OK;
+        uint8_t *data = nullptr;
+        size_t size = 0;
+        const nxt_result rawCode = nxt_read_file_raw(handle.get(), kEnumIndex, kMultiArchive, file, &data, &size);
+        wrongRaw += rawCode != expectedCode || Bytes(data, data + size) != expected;
+        nxt_free(data);
+        char *text = nullptr;
+        wrongJson += nxt_get_enum_json(handle.get(), (kMultiArchive << 8) + file, &text, &size) != expectedCode;
+        nxt_free(text);
+    }
+    check(wrongRaw == 0, std::to_string(wrongRaw) + " wrong answers from nxt_read_file_raw");
+    check(wrongJson == 0, std::to_string(wrongJson) + " wrong answers from nxt_get_enum_json");
+    char *text = nullptr;
+    size_t size = 0;
+    const nxt_result rc = nxt_dump_all_json(handle.get(), "enum", -1, &text, &size);
+    size_t entries = 0;
+    for (const char *at = text; at != nullptr && (at = std::strstr(at, "\"id\":")) != nullptr; at++)
+    {
+        entries++;
+    }
+    nxt_free(text);
+    // The two archives beside it hold one enum each.
+    check(rc == NXT_OK && entries == held + 2, "full dump: code " + std::to_string(rc) + ", " +
+                                                   std::to_string(entries) + " of " + std::to_string(held + 2) +
+                                                   " entries");
 }
 
 // --- cases ------------------------------------------------------------------
@@ -1334,6 +1432,11 @@ std::vector<Case> allCases()
     for (const Damaged &damaged : damagedFileTables())
     {
         cases.push_back({"file-table-" + damaged.name, [damaged] { damagedFileTable(damaged.container); }});
+    }
+    for (const Outdated &outdated : outdatedArchives())
+    {
+        cases.push_back({"index-outdated-" + outdated.name, [outdated] { indexOutdatedArchive(outdated); }});
+        cases.push_back({"api-outdated-" + outdated.name, [outdated] { apiOutdatedArchive(outdated); }});
     }
 #ifdef _WIN32
     cases.push_back({"index-no-leak", indexNoLeak});
