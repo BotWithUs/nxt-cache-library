@@ -253,8 +253,9 @@ NXT_API nxt_result nxt_dump_gamevals_json(nxt_cache *cache, char **out_json, siz
 NXT_API nxt_result nxt_gameval_index_version(nxt_cache *cache, int32_t *out_version);
 
 /* Decode every index-67 archive of `cache`, check the bit tables against the
-   varbit configs (index 2 archive 69) when the cache has them, and write
-   gameval.sqlite to out_path.
+   varbit configs (index 2 archive 69) when the cache lists them, and write
+   gameval.sqlite to out_path. Configs that are listed but missing or unreadable
+   are NXT_ERR_DECODE, not a skipped check.
 
    out_path        UTF-8, not NULL or empty. Its directory must exist.
    extra_meta_json NULL, or a UTF-8 JSON object whose values are all strings,
