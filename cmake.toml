@@ -142,6 +142,53 @@ enable_testing()
 add_test(NAME scriptvartype_init COMMAND nxtcache-svt-init-test)
 """
 
+# Damaged containers, archives and reference tables end in a clear error, valid ones
+# still read (synthetic caches in a temp folder; no network, no game cache). Links
+# the compressors and sqlite3 to write them.
+[target.nxtcache-damaged-archives-test]
+condition = "build-tests"
+type = "executable"
+sources = ["src/tests/test_damaged_archives.cpp"]
+include-directories = ["src"]
+link-libraries = [
+    "NXTCache",
+    "unofficial::sqlite3::sqlite3",
+    "ZLIB::ZLIB",
+    "BZip2::BZip2",
+    "LibLZMA::LibLZMA",
+]
+compile-features = ["cxx_std_20"]
+cmake-after = """
+enable_testing()
+add_test(NAME damaged_archives COMMAND nxtcache-damaged-archives-test)
+"""
+
+# A failed allocation while reading is not reported as damage and breaks nothing. Builds
+# the sources it tests instead of linking NXTCache, so that its operator new is used.
+[target.nxtcache-low-memory-test]
+condition = "build-tests"
+type = "executable"
+sources = [
+    "src/tests/test_low_memory.cpp",
+    "src/core/Archive.cpp",
+    "src/core/Index.cpp",
+    "src/network/Js5Archive.cpp",
+    "src/network/Js5Compression.cpp",
+]
+include-directories = ["src"]
+link-libraries = [
+    "unofficial::sqlite3::sqlite3",
+    "ZLIB::ZLIB",
+    "BZip2::BZip2",
+    "LibLZMA::LibLZMA",
+]
+compile-features = ["cxx_std_20"]
+cmake-after = """
+enable_testing()
+add_test(NAME low_memory COMMAND nxtcache-low-memory-test)
+set_tests_properties(low_memory PROPERTIES SKIP_RETURN_CODE 77)
+"""
+
 # Ground-truth varp tests against a real cache (ctest -C Release). Exit 77 =
 # cache absent, reported by ctest as SKIPPED rather than passed.
 [target.nxtcache-varp-test]

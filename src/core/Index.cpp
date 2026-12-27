@@ -6,8 +6,15 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
+#include <memory>
+#include <new>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -40,7 +47,7 @@ char decodeNetworkLayout(Archive &archive, const RSBuffer &buffer)
 }  // namespace
 
 Index::Index(int id, const std::string &file, FallbackFn fallback)
-    : id(id), fallback_(std::move(fallback))
+    : Index(id, std::move(fallback))
 {
     // Read-only: an Index never writes, and plain sqlite3_open would create an
     // empty js5-<id>.jcache in the game's cache dir for an index it lacks (e.g.
@@ -53,31 +60,60 @@ Index::Index(int id, const std::string &file, FallbackFn fallback)
     }
     RSBuffer buffer(0);
     readReferenceBlob(buffer);
-
-    if (buffer.size() == 0 && fallback_)
+    if (buffer.size() == 0)
     {
         // sqlite has no reference table for this index — try the live source.
-        try
+        if (!fallback_ || !loadLiveReference())
         {
-            auto raw = fallback_(255, id);
-            if (raw && !raw->empty())
-            {
-                auto decompressed = js5::decompress(raw->data(), raw->size());
-                buffer.writeFully(reinterpret_cast<char *>(decompressed.data()),
-                                   decompressed.size());
-                decodeReferenceBlob(buffer);
-                return;
-            }
+            std::printf("No reference table for index %d\n", id);
         }
-        catch (const std::exception &e)
-        {
-            std::fprintf(stderr, "Live fallback for ref table %d failed: %s\n",
-                         id, e.what());
-        }
+        return;
     }
 
-    Index::decompress(buffer);
-    decodeReferenceBlob(buffer);
+    // An index without archives would pass for a cache that lacks this index.
+    if (Index::decompress(buffer) != DECOMPRESSION_OK)
+    {
+        throw std::runtime_error("index " + std::to_string(id) +
+                                 ": the reference table is damaged and cannot be decompressed");
+    }
+    if (decodeReferenceBlob(buffer) != 0)
+    {
+        throw std::runtime_error("index " + std::to_string(id) +
+                                 ": the reference table is damaged and cannot be decoded");
+    }
+}
+
+// Exists so that the public constructor can delegate to it: once it has returned, the
+// destructor runs, and closes the database, even if the public one then throws.
+Index::Index(int id, FallbackFn fallback)
+    : id(id), fallback_(std::move(fallback))
+{
+}
+
+// False, with the reason logged and the index left empty, when the live source has no
+// usable reference table.
+bool Index::loadLiveReference()
+{
+    try
+    {
+        auto raw = fallback_(255, id);
+        if (!raw || raw->empty())
+        {
+            return false;
+        }
+        auto decompressed = js5::decompress(raw->data(), raw->size());
+        RSBuffer buffer(reinterpret_cast<char *>(decompressed.data()), decompressed.size());
+        if (decodeReferenceBlob(buffer) != 0)
+        {
+            throw std::runtime_error("the table is damaged and cannot be decoded");
+        }
+        return true;
+    }
+    catch (const std::exception &e)
+    {
+        std::fprintf(stderr, "Live fallback for ref table %d failed: %s\n", id, e.what());
+        return false;
+    }
 }
 
 Index::~Index()
@@ -92,6 +128,7 @@ Archive &Index::archive(int archiveId)
     {
         return archive;
     }
+    archive.isDamaged = false;
     RSBuffer buffer(0);
     char err = readArchiveBlob(archiveId, buffer);
     if (err != 0)
@@ -122,9 +159,12 @@ Archive &Index::archive(int archiveId)
         }
     }
 
-    err = decodeArchiveBlob(archive, buffer);
+    const bool isStored = buffer.size() != 0;
+    const bool isGameContainer = isStored && buffer.canRead(4) && std::memcmp(buffer.buffer, "ZLB\x01", 4) == 0;
+    err = decodeArchiveBlob(archive, buffer, isGameContainer);
     if (err != 0)
     {
+        archive.isDamaged = isStored && (err == FAILED_DECOMPRESSION || err == ARCHIVE_BAD_FILE_TABLE);
         std::printf("Failed to decode archive blob\n");
         // Leave loaded=false so a later setFallback + retry can recover.
         return archive;
@@ -132,6 +172,20 @@ Archive &Index::archive(int archiveId)
     archive.loaded = true;
     return archive;
 }
+
+namespace
+{
+
+// Finalizes a statement even when copying a row out of it throws. One left open would
+// keep the database, and its file, open for good.
+struct StatementFinalizer
+{
+    void operator()(sqlite3_stmt *stmt) const { sqlite3_finalize(stmt); }
+};
+
+using StatementOwner = std::unique_ptr<sqlite3_stmt, StatementFinalizer>;
+
+}  // namespace
 
 char Index::readReferenceBlob(RSBuffer &buffer)
 {
@@ -170,6 +224,7 @@ char Index::readReferenceBlob(RSBuffer &buffer)
         return SQL_STATEMENT_FAILURE;
     }
 
+    const StatementOwner owner(stmt);
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
         sqlite3_column_int(stmt, 0);
@@ -177,8 +232,6 @@ char Index::readReferenceBlob(RSBuffer &buffer)
         int blob_size = sqlite3_column_bytes(stmt, 1);
         buffer.writeFully((char *) blob_data, blob_size);
     }
-
-    sqlite3_finalize(stmt);
     return INDEX_OK;
 }
 
@@ -212,11 +265,11 @@ char Index::readArchiveBlob(int archiveId, RSBuffer &buffer)
         return SQL_STATEMENT_FAILURE;
     }
 
+    const StatementOwner owner(stmt);
     rc = sqlite3_bind_int(stmt, 1, archiveId);
     if (rc != SQLITE_OK)
     {
         std::printf("Failed to bind parameter: %s\n", sqlite3_errmsg(db));
-        sqlite3_finalize(stmt);
         return SQL_BIND_FAILURE;
     }
 
@@ -239,110 +292,168 @@ char Index::readArchiveBlob(int archiveId, RSBuffer &buffer)
     if (rc != SQLITE_DONE)
     {
         std::printf("Failed to execute statement: %s\n", sqlite3_errmsg(db));
-        sqlite3_finalize(stmt);
         return SQL_EXECUTION_FAILURE;
     }
-
-    sqlite3_finalize(stmt);
     return 0;
 }
 
-char Index::decodeReferenceBlob(RSBuffer &buffer)
+namespace
 {
-    unsigned char format = buffer.readUnsignedByte();
-    if (format < 5 || format > 7)
+
+// One count, id or id delta of a reference table. Never negative.
+int readTableInt(RSBuffer &buffer, int format)
+{
+    return format >= 7 ? buffer.readSmartInt() : buffer.readUnsignedShort();
+}
+
+// Ids are stored as the difference to the id before them, which cannot be negative, so
+// a list is always in ascending order. A difference of 0 would list the same id twice;
+// a table has one record per id, so it is refused like an id beyond the int range.
+bool readTableIds(RSBuffer &buffer, int format, size_t count, std::vector<int> &outIds)
+{
+    outIds.clear();
+    outIds.reserve(count);
+    int64_t next = 0;
+    for (size_t i = 0; i < count; i++)
     {
-        std::printf("Invalid Format %d\n", format);
-        return 1;
+        const int delta = readTableInt(buffer, format);
+        next += delta;
+        if ((delta == 0 && i != 0) || next > std::numeric_limits<int>::max())
+        {
+            return false;
+        }
+        outIds.push_back(static_cast<int>(next));
     }
-    version = format >= 6 ? buffer.readInt() : 0;
-    mask = buffer.readUnsignedByte();
+    return true;
+}
 
-    bool hasNames = (mask & 0x1) != 0;
-    bool hasWhirlpools = (mask & 0x2) != 0;
-    bool hasSizes = (mask & 0x4) != 0;
-    bool hasHashes = (mask & 0x8) != 0;
-
-    auto readFormat = [&]() -> int {
-        return format >= 7 ? buffer.readSmartInt() : buffer.readUnsignedShort();
+// The fixed-size fields of every archive, stored field by field.
+void readArchiveFields(RSBuffer &buffer, int mask, const std::vector<Archive *> &archives)
+{
+    const auto readAll = [&](int Archive::*field)
+    {
+        for (Archive *archive : archives)
+        {
+            archive->*field = buffer.readInt();
+        }
     };
-
-    int archiveIdsCount = readFormat();
-    archiveIds = std::vector<int>(archiveIdsCount);
-    for (int i = 0; i < archiveIdsCount; i++)
+    if ((mask & 0x1) != 0)
     {
-        int archiveId = readFormat() + (i == 0 ? 0 : archiveIds[i - 1]);
-        archiveIds[i] = archiveId;
-        archives[archiveId] = Archive(archiveId);
+        readAll(&Archive::nameHash);
+    }
+    readAll(&Archive::crc);
+    if ((mask & 0x8) != 0)
+    {
+        readAll(&Archive::hash);
+    }
+    if ((mask & 0x2) != 0)
+    {
+        for (Archive *archive : archives)
+        {
+            // Always fits: the caller checked the archive count against the table's size.
+            buffer.read(archive->whirlpool, sizeof(archive->whirlpool));
+        }
+    }
+    if ((mask & 0x4) != 0)
+    {
+        for (Archive *archive : archives)
+        {
+            archive->compressedSize = buffer.readInt();
+            archive->uncompressedSize = buffer.readInt();
+        }
+    }
+    readAll(&Archive::version);
+}
+
+// The file ids of every archive, and their name hashes. False when the table lists
+// more files than it has room for, or a wrong id.
+bool readTableFiles(RSBuffer &buffer, int format, bool hasNames, const std::vector<Archive *> &archives)
+{
+    std::vector<size_t> counts;
+    counts.reserve(archives.size());
+    uint64_t total = 0;
+    for (size_t i = 0; i < archives.size(); i++)
+    {
+        counts.push_back(static_cast<size_t>(readTableInt(buffer, format)));
+        total += counts.back();
+    }
+    const size_t minFileSize = hasNames ? 6 : 2;
+    if (total > buffer.remaining() / minFileSize)
+    {
+        return false;
+    }
+
+    std::vector<std::vector<int>> fileIds(archives.size());
+    for (size_t i = 0; i < archives.size(); i++)
+    {
+        if (!readTableIds(buffer, format, counts[i], fileIds[i]))
+        {
+            return false;
+        }
+        for (int fileId : fileIds[i])
+        {
+            archives[i]->makeFile(fileId);
+        }
     }
     if (hasNames)
     {
-        for (auto &&archiveId: archiveIds)
+        for (size_t i = 0; i < archives.size(); i++)
         {
-            archives[archiveId].nameHash = buffer.readInt();
-        }
-    }
-    for (auto &&archiveId: archiveIds)
-    {
-        archives[archiveId].crc = buffer.readInt();
-    }
-    if (hasHashes)
-    {
-        for (auto &&archiveId: archiveIds)
-        {
-            archives[archiveId].hash = buffer.readInt();
-        }
-    }
-    if (hasWhirlpools)
-    {
-        for (auto &&archiveId: archiveIds)
-        {
-            buffer.read(archives[archiveId].whirlpool, 64);
-        }
-    }
-    if (hasSizes)
-    {
-        for (auto &&archiveId: archiveIds)
-        {
-            archives[archiveId].compressedSize = buffer.readInt();
-            archives[archiveId].uncompressedSize = buffer.readInt();
-        }
-    }
-    for (auto &&archiveId: archiveIds)
-    {
-        archives[archiveId].version = buffer.readInt();
-    }
-
-    std::vector<std::vector<int>> archiveFileIds(archives.size());
-    for (auto &v: archiveFileIds)
-    {
-        v.resize(readFormat());
-    }
-
-    for (size_t i = 0; i < archiveIds.size(); i++)
-    {
-        auto &archive = archives[archiveIds[i]];
-        auto &fileIds = archiveFileIds[i];
-        int fileId = 0;
-        for (int &j: fileIds)
-        {
-            fileId += readFormat();
-            archive.makeFile(fileId);
-            j = fileId;
-        }
-    }
-
-    if (hasNames)
-    {
-        for (size_t i = 0; i < archiveIds.size(); i++)
-        {
-            auto &archive = archives[archiveIds[i]];
-            for (auto &fileId: archiveFileIds[i])
+            for (int fileId : fileIds[i])
             {
-                archive.file(fileId).name = buffer.readInt();
+                archives[i]->file(fileId).name = buffer.readInt();
             }
         }
     }
+    return true;
+}
+
+}  // namespace
+
+// Fills the index only when the whole table is good.
+char Index::decodeReferenceBlob(RSBuffer &buffer)
+{
+    const int format = buffer.readUnsignedByte();
+    if (format < 5 || format > 7)
+    {
+        std::printf("Invalid Format %d\n", format);
+        return REFERENCE_BAD_TABLE;
+    }
+    const int tableVersion = format >= 6 ? buffer.readInt() : 0;
+    const int tableMask = buffer.readUnsignedByte();
+    const bool hasNames = (tableMask & 0x1) != 0;
+    const bool hasWhirlpools = (tableMask & 0x2) != 0;
+    const bool hasSizes = (tableMask & 0x4) != 0;
+    const bool hasHashes = (tableMask & 0x8) != 0;
+
+    // An archive takes at least an id, a crc, a version and a file count.
+    const size_t minArchiveSize = size_t{2 + 4 + 4 + 2} + (hasNames ? 4 : 0) + (hasHashes ? 4 : 0) +
+                                  (hasWhirlpools ? 64 : 0) + (hasSizes ? 8 : 0);
+    const auto archiveCount = static_cast<size_t>(readTableInt(buffer, format));
+    std::vector<int> ids;
+    if (archiveCount > buffer.remaining() / minArchiveSize || !readTableIds(buffer, format, archiveCount, ids))
+    {
+        std::printf("Reference table: bad archive list\n");
+        return REFERENCE_BAD_TABLE;
+    }
+
+    std::map<int, Archive> decoded;
+    std::vector<Archive *> listed;
+    listed.reserve(ids.size());
+    for (int archiveId : ids)
+    {
+        listed.push_back(&decoded.emplace(archiveId, Archive(archiveId)).first->second);
+    }
+    readArchiveFields(buffer, tableMask, listed);
+    if (!readTableFiles(buffer, format, hasNames, listed) || buffer.hasOverrun)
+    {
+        std::printf("Reference table: bad file lists\n");
+        return REFERENCE_BAD_TABLE;
+    }
+    version = tableVersion;
+    mask = tableMask;
+    archiveIds = std::move(ids);
+    archives = std::move(decoded);
     return 0;
 }
 
@@ -358,18 +469,32 @@ char Index::decompress(RSBuffer &buffer)
         {
             auto uncompressed_size = buffer.readInt();
             auto compressed_size = buffer.remaining();
-            auto compressed_data = new char[compressed_size];
-            std::memset(compressed_data, 0, compressed_size);
-            buffer.read(compressed_data, compressed_size);
-            auto uncompressed = gzip::decompress(compressed_data, compressed_size);
-            delete[] compressed_data;
-            if (static_cast<size_t>(uncompressed_size) != uncompressed.size())
+            if (compressed_size == 0)
             {
-                std::printf("Uncompressed size mismatch\n");
+                // gzip::decompress never returns on empty input.
+                std::printf("ZLB decompress failed: no compressed data\n");
                 return FAILED_DECOMPRESSION;
             }
-            buffer.writeFully(uncompressed.data(), uncompressed.size());
-            return DECOMPRESSION_OK;
+            try
+            {
+                auto uncompressed = gzip::decompress(buffer.buffer + buffer.readPosition, compressed_size);
+                if (static_cast<size_t>(uncompressed_size) != uncompressed.size())
+                {
+                    std::printf("Uncompressed size mismatch\n");
+                    return FAILED_DECOMPRESSION;
+                }
+                buffer.writeFully(uncompressed.data(), uncompressed.size());
+                return DECOMPRESSION_OK;
+            }
+            catch (const std::bad_alloc &)
+            {
+                throw;  // says nothing about the data
+            }
+            catch (const std::exception &e)
+            {
+                std::printf("ZLB decompress failed: %s\n", e.what());
+                return FAILED_DECOMPRESSION;
+            }
         }
         else
         {
@@ -388,6 +513,10 @@ char Index::decompress(RSBuffer &buffer)
                                   decompressed.size());
                 return DECOMPRESSION_OK;
             }
+            catch (const std::bad_alloc &)
+            {
+                throw;  // says nothing about the data
+            }
             catch (const std::exception &e)
             {
                 std::printf("JS5 decompress failed: %s\n", e.what());
@@ -398,7 +527,61 @@ char Index::decompress(RSBuffer &buffer)
     return FAILED_DECOMPRESSION;
 }
 
-char Index::decodeArchiveBlob(Archive &archive, RSBuffer &buffer)
+namespace
+{
+
+// Where each file an archive holds starts, and where the last one ends.
+using FileBounds = std::vector<size_t>;
+
+// The archive's own file table: byte 1, then the bounds as 4-byte offsets, the last one
+// being the size of the data. Empty when the data does not start with an intact one.
+FileBounds readFileTable(const RSBuffer &data)
+{
+    RSBuffer reader(data.buffer, data.size());
+    if (reader.readUnsignedByte() != 1)
+    {
+        return {};
+    }
+    const auto readOffset = [&reader] { return static_cast<size_t>(static_cast<uint32_t>(reader.readInt())); };
+    // The first file starts where the table ends, which tells how long the table is.
+    const size_t tableEnd = readOffset();
+    if (tableEnd < 9 || tableEnd % 4 != 1 || tableEnd > data.size())
+    {
+        return {};
+    }
+    FileBounds bounds{tableEnd};
+    bounds.reserve((tableEnd - 1) / 4);
+    while (reader.readPosition < tableEnd)
+    {
+        const size_t offset = readOffset();
+        if (offset < bounds.back())
+        {
+            return {};
+        }
+        bounds.push_back(offset);
+    }
+    return bounds.back() == data.size() ? bounds : FileBounds{};
+}
+
+// Hands the held files to the listed ids in order. While the game updates a cache, an
+// archive can still be older than the reference table and hold another number of files:
+// a listed file that it does not hold gets no bytes, and files past the listed ones are
+// dropped.
+void keepListedFiles(Archive &archive, const RSBuffer &data, const FileBounds &bounds)
+{
+    const size_t held = bounds.size() - 1;
+    size_t position = 0;
+    for (int fileId : archive.fileIds)
+    {
+        archive.files[fileId].fileOffset = static_cast<int>(bounds[std::min(position, held)]);
+        position++;
+    }
+    archive.data.writeFully(data.buffer, bounds[std::min(position, held)]);
+}
+
+}  // namespace
+
+char Index::decodeArchiveBlob(Archive &archive, RSBuffer &buffer, bool isGameContainer)
 {
     // The container decides the layout of a multi-file archive. The game re-packs
     // each one as ZLB with an offset table in front; a JS5 container, as the mirror
@@ -417,23 +600,23 @@ char Index::decodeArchiveBlob(Archive &archive, RSBuffer &buffer)
     }
     if (archive.fileIds.size() == 1)
     {
-        for (const auto &item: archive.fileIds)
-        {
-            archive.files[item].fileOffset = 0;
-        }
+        // Stored without a file table, unless the archive held more files back then.
+        const FileBounds table = isGameContainer ? readFileTable(buffer) : FileBounds{};
+        keepListedFiles(archive, buffer, table.size() > 2 ? table : FileBounds{0, buffer.size()});
+        return 0;
     }
-    else
+    FileBounds bounds = readFileTable(buffer);
+    if (bounds.empty())
     {
-        unsigned char first = buffer.readUnsignedByte();
-        if (first != 1)
+        // One without a table held a single file back then. A table starts with 1; a
+        // changed byte does not explain another start, the container has a checksum.
+        const bool isSingleFile = isGameContainer && buffer.size() != 0 && buffer.buffer[0] != 1;
+        if (!isSingleFile && !archive.fileIds.empty())
         {
-            return ARCHIVE_BAD_BUFFER;
+            return ARCHIVE_BAD_FILE_TABLE;
         }
-        for (const auto &item: archive.fileIds)
-        {
-            archive.files[item].fileOffset = buffer.readInt();
-        }
+        bounds = {0, buffer.size()};
     }
-    archive.data.writeFully(buffer.buffer, buffer.capacity);
+    keepListedFiles(archive, buffer, bounds);
     return 0;
 }

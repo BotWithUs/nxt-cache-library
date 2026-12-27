@@ -257,6 +257,19 @@ nxt_result getJsonGeneric(nxt_cache *handle, const std::string &typeName, int id
     }
 }
 
+// The handle keeps the rows only once they are loaded: a provider whose load() threw is
+// empty, and would answer "not found" for every row from then on.
+DbRowProvider &loadedDbRows(Cache &c)
+{
+    if (!c.dbProvider)
+    {
+        auto provider = std::make_unique<DbRowProvider>(c.source.get());
+        provider->load();
+        c.dbProvider = std::move(provider);
+    }
+    return *c.dbProvider;
+}
+
 // dbrow goes through DbRowProvider rather than the generic shard loader.
 nxt_result getDbRowJson(nxt_cache *handle, int id, char **out_json, size_t *out_len)
 {
@@ -268,12 +281,7 @@ nxt_result getDbRowJson(nxt_cache *handle, int id, char **out_json, size_t *out_
     auto *c = reinterpret_cast<Cache *>(handle);
     try
     {
-        if (!c->dbProvider)
-        {
-            c->dbProvider = std::make_unique<DbRowProvider>(c->source.get());
-            c->dbProvider->load();
-        }
-        DbRowType *row = c->dbProvider->get(id);
+        DbRowType *row = loadedDbRows(*c).get(id);
         if (!row || row->id == -1)
         {
             setError("dbrow " + std::to_string(id) + " not found");
@@ -2103,11 +2111,7 @@ nxt_result nxt_dump_all_json(nxt_cache *handle, const char *type_name, int limit
         else if (t == "dbrow")
         {
             // dbrow uses DbRowProvider for its tableId/col0Key index; surface raw rows.
-            if (!c->dbProvider)
-            {
-                c->dbProvider = std::make_unique<DbRowProvider>(c->source.get());
-                c->dbProvider->load();
-            }
+            DbRowProvider &rows = loadedDbRows(*c);
             arr = json::array();
             auto &archive = c->source->archive(it->second.indexId, it->second.archiveId);
             if (archive.id != -1)
@@ -2115,7 +2119,7 @@ nxt_result nxt_dump_all_json(nxt_cache *handle, const char *type_name, int limit
                 for (auto &[fid, fh] : archive.files)
                 {
                     if (limit_or_neg1 >= 0 && static_cast<int>(arr.size()) >= limit_or_neg1) break;
-                    DbRowType *row = c->dbProvider->get(fid);
+                    DbRowType *row = rows.get(fid);
                     if (row && row->id != -1) arr.push_back(nxtdump::toJson(*row));
                 }
             }

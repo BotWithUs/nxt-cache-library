@@ -342,16 +342,19 @@ public:
 
     void writeFully(char *buf, size_t size)
     {
+        // Allocate and copy first: a failed allocation leaves this buffer as it was,
+        // and `buf` may point into the old data.
+        char *newBuffer = new char[size];
+        std::memcpy(newBuffer, buf, size);
         if (ownsBuffer && buffer != nullptr)
         {
             delete[] buffer;
         }
-        buffer = new char[size];
+        buffer = newBuffer;
         writePosition = static_cast<unsigned int>(size);
         capacity = size;
         readPosition = 0;
         ownsBuffer = true;
-        std::memcpy(buffer, buf, size);
     }
 
     char write(const char *src, size_t src_size)
