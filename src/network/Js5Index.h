@@ -20,6 +20,7 @@ public:
     int version{};
     std::vector<int> archiveIds;
     std::map<int, Archive> archives;
+    bool hasSizes{};  // false: the table gives no sizes, and those of the archives are all 0
 
     Js5Index(int id, Js5Socket *socket);
 

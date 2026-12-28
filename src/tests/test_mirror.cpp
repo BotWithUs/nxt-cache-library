@@ -182,11 +182,19 @@ struct Version
     std::map<FileKey, Bytes> served;
 };
 
-Bytes referenceTable(uint32_t version, const std::map<int, Files> &archives, const std::map<int, Bytes> &containers)
+struct Sizes
+{
+    uint32_t compressed;  // of the whole container
+    uint32_t uncompressed;
+};
+
+// Without `sizes`, the table does not have any.
+Bytes referenceTable(uint32_t version, const std::map<int, Files> &archives, const std::map<int, Bytes> &containers,
+                     const std::map<int, Sizes> *sizes = nullptr)
 {
     Bytes out{7};
     putU32(out, version);
-    out.push_back(0);
+    out.push_back(sizes ? 4 : 0);
     putU16(out, static_cast<uint32_t>(archives.size()));
     int previous = 0;
     for (const auto &[id, files] : archives)
@@ -197,6 +205,11 @@ Bytes referenceTable(uint32_t version, const std::map<int, Files> &archives, con
     for (const auto &[id, container] : containers)
     {
         putU32(out, crcOf(container));
+    }
+    for (const auto &[id, files] : sizes ? archives : std::map<int, Files>{})
+    {
+        putU32(out, sizes->at(id).compressed);
+        putU32(out, sizes->at(id).uncompressed);
     }
     for (size_t i = 0; i < archives.size(); i++)
     {
@@ -216,7 +229,8 @@ Bytes referenceTable(uint32_t version, const std::map<int, Files> &archives, con
     return out;
 }
 
-Version makeVersion(uint32_t number, const Content &content)
+// With `otherSizes`, the tables have sizes: the real ones, except for the archives in it.
+Version makeVersion(uint32_t number, const Content &content, const std::map<FileKey, Sizes> *otherSizes = nullptr)
 {
     Version version{content, {}};
     const int indexCount = content.rbegin()->first + 1;
@@ -225,13 +239,19 @@ Version makeVersion(uint32_t number, const Content &content)
     for (const auto &[index, archives] : content)
     {
         std::map<int, Bytes> containers;
+        std::map<int, Sizes> sizes;
         for (const auto &[id, files] : archives)
         {
             const Bytes payload = archivePayload(files);
             containers[id] = id % 2 == 0 ? rawContainer(payload) : gzipContainer(payload);
             version.served[{index, id}] = containers[id];
+            sizes[id] = {static_cast<uint32_t>(containers[id].size()), static_cast<uint32_t>(payload.size())};
+            if (otherSizes && otherSizes->contains({index, id}))
+            {
+                sizes[id] = otherSizes->at({index, id});
+            }
         }
-        const Bytes table = gzipContainer(referenceTable(number, archives, containers));
+        const Bytes table = gzipContainer(referenceTable(number, archives, containers, otherSizes ? &sizes : nullptr));
         version.served[{kMaster, index}] = table;
         Bytes crc;
         putU32(crc, crcOf(table));
@@ -539,7 +559,7 @@ struct Outcome
 class CapturedOutput
 {
 public:
-    CapturedOutput() : previousOut(std::cout.rdbuf(text.rdbuf())), previousErr(std::cerr.rdbuf(text.rdbuf())) {}
+    CapturedOutput() : previousOut(std::cout.rdbuf(text.rdbuf())), previousErr(std::cerr.rdbuf(errors.rdbuf())) {}
     ~CapturedOutput()
     {
         std::cout.rdbuf(previousOut);
@@ -548,7 +568,8 @@ public:
     CapturedOutput(const CapturedOutput &) = delete;
     CapturedOutput &operator=(const CapturedOutput &) = delete;
 
-    std::ostringstream text;
+    std::ostringstream text;  // standard output
+    std::ostringstream errors;
 
 private:
     std::streambuf *previousOut;
@@ -567,7 +588,7 @@ Outcome mirror(const FakeJs5Server &server, const fs::path &dir, std::vector<int
     {
         out.error = e.what();
     }
-    out.output = captured.text.str();
+    out.output = captured.text.str() + captured.errors.str();
     return out;
 }
 
@@ -1309,7 +1330,9 @@ struct CliOutcome
 {
     int exitCode;
     std::string output;
+    std::string standardOutput;  // the part of `output` that is not on standard error
     int configFetches;
+    bool isBeta;  // the last config that was asked for
 };
 
 // Without a server the config cannot be fetched, so that no run can start.
@@ -1321,9 +1344,11 @@ CliOutcome runTool(const FakeJs5Server *server, const std::vector<std::string> &
         argv.push_back(arg.c_str());
     }
     int fetches = 0;
-    const auto fetchConfig = [&](bool)
+    bool isBeta = false;
+    const auto fetchConfig = [&](bool isBetaAsked)
     {
         fetches++;
+        isBeta = isBetaAsked;
         if (!server)
         {
             throw std::runtime_error("no config from the test");
@@ -1333,7 +1358,7 @@ CliOutcome runTool(const FakeJs5Server *server, const std::vector<std::string> &
     CapturedOutput captured;
     const int exitCode =
         runMirrorCli(static_cast<int>(argv.size()), argv.data(), fetchConfig, {.reconnectDelayMs = 0});
-    return {exitCode, captured.text.str(), fetches};
+    return {exitCode, captured.text.str() + captured.errors.str(), captured.text.str(), fetches, isBeta};
 }
 
 bool says(const CliOutcome &outcome, const std::string &what)
@@ -1384,6 +1409,9 @@ void exitArchiveFails()
         const CliOutcome outcome = checkTool(lacking, args, 3, what);
         check(says(outcome, "failed in index 2: 1,7\n") && says(outcome, "failed in index 5: 4\n"),
               what + ": the summary names them");
+        check(outcome.standardOutput.find("INCOMPLETE") != std::string::npos &&
+                  outcome.standardOutput.find("failed in index 2: 1,7\n") != std::string::npos,
+              what + ": the summary is on standard output");
     }
     checkTool(versionA(), args, 0, "the rerun with a healthy server");
     checkComplete(dir.path, versionA(), "after the rerun");
@@ -1492,6 +1520,120 @@ void exitError()
     checkExit(runTool(&server, args), 1, "a server that refuses");
 }
 
+void configLiveOrBeta()
+{
+    const TempDir dir("exit-beta");
+    const CliOutcome live = runTool(nullptr, {"--out", dir.path.string()});
+    check(live.configFetches == 1 && !live.isBeta, "without --beta the live config is fetched");
+    const CliOutcome beta = runTool(nullptr, {"--out", dir.path.string(), "--beta"});
+    check(beta.configFetches == 1 && beta.isBeta, "with --beta the beta config is fetched");
+}
+
+void exitRepeatedIndex()
+{
+    const TempDir dir("exit-repeated");
+    Version lacking = versionA();
+    lacking.served.erase({2, 1});
+    {
+        const FakeJs5Server server(lacking);
+        const CliOutcome outcome = runTool(&server, {"--out", dir.path.string(), "--indices", "2,2"});
+        checkExit(outcome, 3, "--indices 2,2 with an archive that fails");
+        check(says(outcome, "failed=1 ") && says(outcome, "failed in index 2: 1\n"), "it is counted and named once");
+        const Requests &log = server.requests();
+        check(std::count(log.begin(), log.end(), FileKey{kMaster, 2}) == 1, "the index is covered once");
+    }
+    const FakeJs5Server server(versionA());
+    checkExit(runTool(&server, {"--out", dir.path.string(), "--indices", "5,2,5"}), 0, "--indices 5,2,5");
+    checkRequests(server.requests(), {kMasterFile, {kMaster, 5}, {5, 0}, {5, 4}, {kMaster, 2}, {2, 1}},
+                  "each index once, in the order given");
+}
+
+// --- archives that the server does not have -------------------------------------------
+
+const std::string kLeftOut = "left out (listed with size 0, not on the server) in index 2: ";
+
+// Version A with sizes. Archive 7 is absent, archive 2 has the uncompressed size 0.
+const Version &versionAbsent()
+{
+    static const Version version = []
+    {
+        const std::map<FileKey, Sizes> sizes{{{2, 7}, {0, 0}}, {{2, 2}, {5, 0}}};
+        Version made = makeVersion(700, contentA(), &sizes);
+        made.served.erase({2, 7});
+        return made;
+    }();
+    return version;
+}
+
+void absentArchive()
+{
+    const TempDir dir("absent");
+    const std::vector<std::string> args{"--out", dir.path.string()};
+    {
+        const FakeJs5Server server(versionAbsent());
+        const CliOutcome outcome = runTool(&server, args);
+        checkExit(outcome, 0, "an absent archive");
+        check(says(outcome, kLeftOut + "7\n") && says(outcome, "failed=0 "), "it is named, and has not failed");
+        checkRequests(server.requests(),
+                      {kMasterFile, {kMaster, 2}, {2, 0}, {2, 1}, {2, 2}, {2, 8}, {2, 9}, {kMaster, 5}, {5, 0}, {5, 4}},
+                      "all but archive 7, also archive 2 with the uncompressed size 0");
+        checkIndexIs(dir.path, 2, versionAbsent(), "without the absent archive");
+    }
+    const FakeJs5Server server(versionAbsent());
+    const CliOutcome again = runTool(&server, args);
+    checkExit(again, 0, "the same again");
+    check(says(again, kLeftOut + "7\n"), "it is named again");
+    checkRequests(server.requests(), {kMasterFile, {kMaster, 2}, {kMaster, 5}}, "no archive");
+}
+
+void absentBesideFailure()
+{
+    const TempDir dir("absent-failure");
+    const std::vector<std::string> args{"--out", dir.path.string()};
+    Version lacking = versionAbsent();
+    lacking.served.erase({2, 1});
+    const CliOutcome outcome = checkTool(lacking, args, 3, "an absent archive and one that fails");
+    check(says(outcome, "failed in index 2: 1\n") && says(outcome, kLeftOut + "7\n"), "each is named as what it is");
+    checkTool(versionAbsent(), args, 0, "the rerun with a healthy server");
+}
+
+// The same archive is missing, but this table has no sizes, which says nothing about it.
+void absentWithoutSizes()
+{
+    const TempDir dir("absent-no-sizes");
+    Version lacking = versionA();
+    lacking.served.erase({2, 7});
+    const FakeJs5Server server(lacking);
+    const CliOutcome outcome = runTool(&server, {"--out", dir.path.string()});
+    checkExit(outcome, 3, "a table without sizes");
+    check(says(outcome, "downloaded=7 ") && says(outcome, "failed in index 2: 7\n") && !says(outcome, "left out ("),
+          "every archive is requested, and the missing one failed");
+}
+
+void absentButStored()
+{
+    const TempDir dir("absent-stored");
+    const std::vector<std::string> args{"--out", dir.path.string()};
+    checkTool(versionA(), args, 0, "a run in which archive 7 exists");
+    const Bytes stored = versionA().served.at({2, 7});
+    {
+        const FakeJs5Server server(versionAbsent());
+        const CliOutcome outcome = runTool(&server, args);
+        checkExit(outcome, 0, "absent now, with the CRC of the stored one");
+        check(rows(indexFile(dir.path, 2), "cache")[7] == stored && !says(outcome, "left out ("),
+              "it is kept, as the table describes it");
+        checkRequests(server.requests(), {kMasterFile, {kMaster, 2}, {kMaster, 5}}, "no archive");
+    }
+    Content content = contentA();
+    content[2][7] = {"another CRC"};
+    const std::map<FileKey, Sizes> sizes{{{2, 7}, {0, 0}}};
+    Version version = makeVersion(800, content, &sizes);
+    version.served.erase({2, 7});
+    const CliOutcome outcome = checkTool(version, args, 0, "absent now, with another CRC");
+    check(says(outcome, kLeftOut + "7\n"), "it is named");
+    checkIndexIs(dir.path, 2, version, "the outdated archive is removed");
+}
+
 // Runs in an empty current folder, which must stay empty.
 void checkNothingDone(const std::vector<std::string> &args, int expected, const std::string &message)
 {
@@ -1517,6 +1659,9 @@ void exitArguments()
     checkNothingDone({"--out", "new", "--help"}, 0, "Exit codes:");
     checkNothingDone({"--out"}, 2, "Missing argument after --out");
     checkNothingDone({"--out", "new", "--indices"}, 2, "Missing argument after --indices");
+    checkNothingDone({"--out", "--beta"}, 2, "Missing argument after --out");
+    checkNothingDone({"--out", "--help"}, 2, "Missing argument after --out");
+    checkNothingDone({"--indices", "--out", "new"}, 2, "Missing argument after --indices");
     checkNothingDone({"--out", "new", "--indices", "2,x"}, 2, "Invalid --indices list: 2,x");
     checkNothingDone({"--out", "new", "--unknown"}, 2, "Unknown argument: --unknown");
 }
@@ -1699,6 +1844,12 @@ constexpr Case kCases[] = {
     {"exit code: error", exitError},
     {"exit code: arguments", exitArguments},
     {"exit code: no --out", exitNoOut},
+    {"exit code: repeated index", exitRepeatedIndex},
+    {"live or beta config", configLiveOrBeta},
+    {"absent archive", absentArchive},
+    {"absent archive beside one that fails", absentBesideFailure},
+    {"missing archive in a table without sizes", absentWithoutSizes},
+    {"absent archive that is stored", absentButStored},
     {"killed at every write", killedAtEveryWrite},
     {"killed between two commits", killedBetweenCommits},
 };

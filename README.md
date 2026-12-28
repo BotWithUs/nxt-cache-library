@@ -160,8 +160,9 @@ Resumable: run the same command again to continue. Stored archives that still ma
 the server's reference table (CRC-32) are kept, and only the rest is downloaded.
 After a game update, a run **replaces** the old version: archives that changed or are
 no longer listed are removed. To keep an old version, mirror into another folder.
-Indices that the game does not use are left out. A folder that holds the game's own
-cache is refused. `--out` is required.
+Indices that the game does not use are left out. So are archives that a reference table
+lists with compressed size 0: the server does not have them, and the output names them.
+A folder that holds the game's own cache is refused. `--out` is required.
 
 ```sh
 nxtcache-mirror --out ./cache

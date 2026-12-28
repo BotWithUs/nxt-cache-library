@@ -24,6 +24,7 @@ struct MirrorStats
     std::vector<int> dropped;        // indices on disk that the master table does not have
     std::map<int, std::vector<int>> failedArchives;   // by index
     std::map<int, std::vector<int>> changedArchives;  // by index
+    std::map<int, std::vector<int>> absentArchives;   // by index: listed, but not on the server
 
     // Only for what the same command can still complete: not for an index that it leaves out.
     [[nodiscard]] bool isRerunNeeded() const { return failed > 0 || changed > 0 || !otherCovered.empty(); }

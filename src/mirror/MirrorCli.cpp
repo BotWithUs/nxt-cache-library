@@ -99,7 +99,7 @@ ParseResult parseArgs(int argc, const char *const *argv, const MirrorOptions &de
         }
         else if (a == "--out" || a == "--indices")
         {
-            if (i + 1 >= argc)
+            if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with("--"))
             {
                 std::cerr << "Missing argument after " << a << "\n";
                 return ParseResult::Error;

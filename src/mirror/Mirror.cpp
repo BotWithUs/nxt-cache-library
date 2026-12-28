@@ -294,6 +294,14 @@ bool isCurrent(const js5::Js5Index &index, int archiveId, const void *data, size
     return it != index.archives.end() && containerCrc(data, size) == static_cast<uint32_t>(it->second.crc);
 }
 
+// True if the table lists an archive that the server does not have: it closes the connection
+// when it is asked for one. The compressed size includes the header of the container, so
+// that of a real archive is never 0. The uncompressed size of a real one can be.
+bool isAbsent(const js5::Js5Index &index, int archiveId)
+{
+    return index.hasSizes && index.archives.at(archiveId).compressedSize == 0;
+}
+
 // The master/checksum table (255,255): one byte with the number of content indices, then
 // 80 bytes for each of them, which start with the CRC of its reference table.
 struct MasterTable
@@ -436,7 +444,7 @@ bool mirrorOneArchive(sqlite3 *db, Connection &connection, const js5::Js5Index &
     return true;
 }
 
-// Mirrors every archive of one index that is not in `current`, batching inserts into
+// Mirrors every archive of one index that is not in `current` or absent, batching inserts into
 // transactions and logging progress. Commits per kCommitBatch new blobs and once at the end.
 void mirrorArchives(sqlite3 *db, Connection &connection, const js5::Js5Index &index,
                     const std::set<int> &current, MirrorStats &ioStats)
@@ -450,6 +458,10 @@ void mirrorArchives(sqlite3 *db, Connection &connection, const js5::Js5Index &in
         if (current.contains(archiveId))
         {
             ioStats.skipped++;
+        }
+        else if (isAbsent(index, archiveId))
+        {
+            ioStats.absentArchives[index.id].push_back(archiveId);
         }
         else if (mirrorOneArchive(db, connection, index, archiveId, ioStats))
         {
@@ -559,6 +571,7 @@ void printResult(const MirrorStats &stats)
 {
     std::cout << "DONE. downloaded=" << stats.downloaded << " skipped=" << stats.skipped
               << " failed=" << stats.failed << " changed=" << stats.changed << "\n";
+    printArchives("left out (listed with size 0, not on the server)", stats.absentArchives);
     if (stats.failed > 0 || stats.changed > 0)
     {
         std::cout << "INCOMPLETE: " << stats.failed << " archives could not be downloaded and " << stats.changed
@@ -588,7 +601,7 @@ void printResult(const MirrorStats &stats)
 }
 
 // The indices to mirror: an explicit --indices selection, else each one that has a
-// reference table. Throws if a selected one has none.
+// reference table. Each one once. Throws if a selected one has none.
 std::vector<int> resolveIndexList(const MirrorOptions &opts, const MasterTable &master)
 {
     if (!master.hasEntries())
@@ -612,6 +625,7 @@ std::vector<int> resolveIndexList(const MirrorOptions &opts, const MasterTable &
         }
         return used;
     }
+    std::vector<int> selected;
     for (int n : opts.indices)
     {
         if (master.hasEntries() && !master.refTableCrc(n))
@@ -619,8 +633,12 @@ std::vector<int> resolveIndexList(const MirrorOptions &opts, const MasterTable &
             throw std::runtime_error("the game has no index " + std::to_string(n) + "; the ones it has are " +
                                      joined(used));
         }
+        if (std::ranges::find(selected, n) == selected.end())
+        {
+            selected.push_back(n);
+        }
     }
-    return opts.indices;
+    return selected;
 }
 
 }  // namespace
