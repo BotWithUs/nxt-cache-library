@@ -43,7 +43,7 @@ void Js5Index::decodeReferenceTable(const std::vector<uint8_t> &refBytes)
 
     bool hasNames      = (mask & 0x1) != 0;
     bool hasWhirlpools = (mask & 0x2) != 0;
-    bool hasSizes      = (mask & 0x4) != 0;
+    hasSizes           = (mask & 0x4) != 0;
     bool hasHashes     = (mask & 0x8) != 0;
 
     auto readFormat = [&]() -> int {

@@ -249,6 +249,7 @@ if(NXTCACHE_BUILD_MIRROR) # build-mirror
 	set(nxtcache-mirror_SOURCES
 		cmake.toml
 		"src/mirror/Mirror.cpp"
+		"src/mirror/MirrorCli.cpp"
 		"src/mirror/main.cpp"
 	)
 
@@ -282,6 +283,7 @@ if(NXTCACHE_BUILD_TESTS) # build-tests
 	set(nxtcache-mirror-test_SOURCES
 		cmake.toml
 		"src/mirror/Mirror.cpp"
+		"src/mirror/MirrorCli.cpp"
 		"src/tests/test_mirror.cpp"
 	)
 

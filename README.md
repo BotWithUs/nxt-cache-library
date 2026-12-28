@@ -159,15 +159,28 @@ game's own.
 Resumable: run the same command again to continue. Stored archives that still match
 the server's reference table (CRC-32) are kept, and only the rest is downloaded.
 After a game update, a run **replaces** the old version: archives that changed or are
-no longer listed are removed. To keep an old version, mirror into another folder. If
-the game is updated during a run, or if `--indices` leaves out index files of an older
-version, the last lines of the output say what to run again. Indices that the game
-does not use are left out. A folder that holds the game's own cache is refused.
+no longer listed are removed. To keep an old version, mirror into another folder.
+Indices that the game does not use are left out. So are archives that a reference table
+lists with compressed size 0: the server does not have them, and the output names them.
+A folder that holds the game's own cache is refused. `--out` is required.
 
 ```sh
 nxtcache-mirror --out ./cache
 nxtcache-mirror --out ./cache --indices 2,67
 ```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Complete, or `--help` |
+| 1 | Stopped by an error |
+| 2 | Bad arguments, for example no `--out`; nothing was requested or created |
+| 3 | Finished, but incomplete: run the same command again |
+
+It is 3 when archives could not be downloaded or the game was updated during the run;
+the last lines of the output name the archives and indices. An archive that the server
+never delivers gives 3 every time, so a script should limit its repeats. Index files of
+another version that `--indices` leaves out, or whose index the game no longer has, are
+named too, but the exit code stays 0: the same command would not change them.
 
 ## C ABI
 
