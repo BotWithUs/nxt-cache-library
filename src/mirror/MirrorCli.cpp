@@ -9,6 +9,11 @@
 
 namespace {
 
+constexpr int kExitComplete = 0;
+constexpr int kExitError = 1;
+constexpr int kExitBadArguments = 2;
+constexpr int kExitIncomplete = 3;
+
 struct CliOptions
 {
     MirrorOptions mirror;
@@ -22,20 +27,25 @@ enum class ParseResult
     Error
 };
 
-void usage(const char *prog, const MirrorOptions &defaults)
+void usage(const char *prog)
 {
     std::cerr
         << "nxtcache-mirror — byte-faithful JS5 cache mirror to .jcache sqlite files\n\n"
-        << "Usage: " << prog << " [--out <dir>] [--indices <a,b,c>] [--beta]\n\n"
+        << "Usage: " << prog << " --out <dir> [--indices <a,b,c>] [--beta]\n\n"
         << "Options:\n"
-        << "  --out <dir>        Output directory for js5-*.jcache (default: " << defaults.outDir
-        << ")\n"
+        << "  --out <dir>        Output directory for js5-*.jcache (required)\n"
         << "  --indices <list>   Comma-separated index ids to mirror (default: all)\n"
         << "  --beta             Use the beta JS5 endpoint/config\n"
         << "  --help             Show this message\n\n"
         << "Always mirrors the master (255,255) and each index's reference table.\n"
         << "Resumable: a re-run keeps the archives that are still current and downloads the rest.\n"
-        << "After a game update it replaces the old version. To keep that, use another --out.\n";
+        << "After a game update it replaces the old version. To keep that, use another --out.\n\n"
+        << "Exit codes:\n"
+        << "  0  complete, or --help\n"
+        << "  1  stopped by an error\n"
+        << "  2  bad arguments\n"
+        << "  3  finished, but incomplete: archives failed or the game was updated during the run.\n"
+        << "     Run the same command again.\n";
 }
 
 bool parseIntList(const std::string &s, std::vector<int> &out)
@@ -80,7 +90,7 @@ ParseResult parseArgs(int argc, const char *const *argv, const MirrorOptions &de
         std::string_view a = argv[i];
         if (a == "--help" || a == "-h")
         {
-            usage(argv[0], defaults);
+            usage(argv[0]);
             return ParseResult::Help;
         }
         else if (a == "--beta")
@@ -108,9 +118,14 @@ ParseResult parseArgs(int argc, const char *const *argv, const MirrorOptions &de
         else
         {
             std::cerr << "Unknown argument: " << a << "\n\n";
-            usage(argv[0], defaults);
+            usage(argv[0]);
             return ParseResult::Error;
         }
+    }
+    if (outOpts.mirror.outDir.empty())
+    {
+        std::cerr << "Missing --out <dir>: name the folder for the js5-*.jcache files\n";
+        return ParseResult::Error;
     }
     return ParseResult::Run;
 }
@@ -123,11 +138,11 @@ int runMirrorCli(int argc, const char *const *argv, const ConfigFetcher &fetchCo
     ParseResult pr = parseArgs(argc, argv, defaults, opts);
     if (pr == ParseResult::Help)
     {
-        return 0;
+        return kExitComplete;
     }
     if (pr == ParseResult::Error)
     {
-        return 2;
+        return kExitBadArguments;
     }
 
     try
@@ -135,12 +150,11 @@ int runMirrorCli(int argc, const char *const *argv, const ConfigFetcher &fetchCo
         js5::ServerConfig config = fetchConfig(opts.beta);
         std::cout << "Connected to " << (opts.beta ? "BETA" : "live") << " JS5: build "
                   << config.serverVersionMajor << " @ " << config.endpoint << ":" << config.port << "\n";
-        runMirror(opts.mirror, config);
+        return runMirror(opts.mirror, config).isRerunNeeded() ? kExitIncomplete : kExitComplete;
     }
     catch (const std::exception &e)
     {
         std::cerr << "fatal: " << e.what() << "\n";
-        return 1;
+        return kExitError;
     }
-    return 0;
 }

@@ -14,6 +14,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -32,6 +34,7 @@ constexpr int kMaxRetries = 5;           // getFile attempts before a file is ab
 constexpr int kCommitBatch = 500;        // archive inserts per BEGIN/COMMIT window
 constexpr int kProgressEvery = 250;      // log progress every N processed archives
 constexpr int kMaxUnreachable = 20;      // archives in a row without a connection before the run stops
+constexpr size_t kMaxListed = 20;        // archive ids named per index in the summary
 constexpr size_t kMaxPageSize = 65536;   // of a sqlite file
 
 // sqlite stores these texts as they are, and the guard recognises our files by them.
@@ -404,6 +407,7 @@ bool mirrorOneArchive(sqlite3 *db, Connection &connection, const js5::Js5Index &
         std::cerr << "  [index " << index.id << "] archive " << archiveId
                   << " abandoned: " << e.what() << "\n";
         ioStats.failed++;
+        ioStats.failedArchives[index.id].push_back(archiveId);
         connection.unreachableInARow = unreachableInARow;
         return false;
     };
@@ -424,6 +428,7 @@ bool mirrorOneArchive(sqlite3 *db, Connection &connection, const js5::Js5Index &
     if (!isCurrent(index, archiveId, raw.data(), raw.size()))
     {
         ioStats.changed++;
+        ioStats.changedArchives[index.id].push_back(archiveId);
         return false;
     }
     storeBlob(db, "cache", archiveId, raw);
@@ -489,8 +494,9 @@ void mirrorOneIndex(Connection &connection, const std::filesystem::path &outDir,
 }
 
 // Reports the indices in outDir whose stored reference table is not the one the master
-// table names: not part of this run and older, or downloaded after an update during it.
-void findOtherVersions(const std::filesystem::path &outDir, const MasterTable &master, MirrorStats &ioStats)
+// table names: not in `covered` and older, or downloaded after an update during the run.
+void findOtherVersions(const std::filesystem::path &outDir, const MasterTable &master,
+                       const std::vector<int> &covered, MirrorStats &ioStats)
 {
     for (int n = 0; n < kJs5Master && master.hasEntries(); n++)
     {
@@ -516,6 +522,10 @@ void findOtherVersions(const std::filesystem::path &outDir, const MasterTable &m
         else if (containerCrc(table.data(), table.size()) != *expected)
         {
             ioStats.otherVersions.push_back(n);
+            if (std::ranges::find(covered, n) != covered.end())
+            {
+                ioStats.otherCovered.push_back(n);
+            }
         }
     }
 }
@@ -530,6 +540,21 @@ std::string joined(const std::vector<int> &indices)
     return out;
 }
 
+void printArchives(const char *what, const std::map<int, std::vector<int>> &archives)
+{
+    for (const auto &[index, ids] : archives)
+    {
+        const size_t listed = std::min(ids.size(), kMaxListed);
+        std::cout << "  " << what << " in index " << index << ": "
+                  << joined({ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(listed)});
+        if (ids.size() > listed)
+        {
+            std::cout << " and " << ids.size() - listed << " more";
+        }
+        std::cout << "\n";
+    }
+}
+
 void printResult(const MirrorStats &stats)
 {
     std::cout << "DONE. downloaded=" << stats.downloaded << " skipped=" << stats.skipped
@@ -538,13 +563,21 @@ void printResult(const MirrorStats &stats)
     {
         std::cout << "INCOMPLETE: " << stats.failed << " archives could not be downloaded and " << stats.changed
                   << " were changed by a game update during this run. Run the same command again.\n";
+        printArchives("failed", stats.failedArchives);
+        printArchives("changed", stats.changedArchives);
     }
-    if (!stats.otherVersions.empty())
+    if (!stats.otherCovered.empty())
     {
         std::cout << "MIXED VERSIONS: the master table is of another version than index "
-                  << joined(stats.otherVersions)
-                  << ". If this run covered them, the game was updated meanwhile: run the same command again. "
-                     "Otherwise mirror them too.\n";
+                  << joined(stats.otherCovered)
+                  << ". The game was updated during this run: run the same command again.\n";
+    }
+    std::vector<int> leftOut;
+    std::ranges::set_difference(stats.otherVersions, stats.otherCovered, std::back_inserter(leftOut));
+    if (!leftOut.empty())
+    {
+        std::cout << "MIXED VERSIONS: the master table is of another version than index " << joined(leftOut)
+                  << ". This run did not cover them: mirror them too.\n";
     }
     if (!stats.dropped.empty())
     {
@@ -615,7 +648,7 @@ MirrorStats runMirror(const MirrorOptions &opts, const js5::ServerConfig &config
         mirrorOneIndex(connection, outDir, n, stats);
     }
     storeMaster(outDir, master, true);
-    findOtherVersions(outDir, master, stats);
+    findOtherVersions(outDir, master, indices, stats);
     printResult(stats);
     return stats;
 }

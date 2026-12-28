@@ -13,6 +13,7 @@
 #include "core/RSCache.h"
 #include "gzip/compress.hpp"
 #include "mirror/Mirror.h"
+#include "mirror/MirrorCli.h"
 // RSCache's destructor needs the JS5 types it owns by unique_ptr complete.
 #include "network/Js5Config.h"
 #include "network/Js5Socket.h"
@@ -960,6 +961,7 @@ void someIndicesOnly()
     checkIndexIs(dir.path, 2, versionA(), "left out");
     check(outcome.stats.otherVersions == std::vector<int>{2}, "index 2 is reported as another version");
     check(outcome.output.find("another version than index 2.") != std::string::npos, "the output names index 2");
+    checkSaysRerun(outcome, false, "the run, which a rerun would not change,");
 
     Content content = contentA();
     content[2][0] = {"changed"};
@@ -1301,6 +1303,231 @@ void gameCacheIsRefused()
     check(server.connectionCount() == 0, "the server was not contacted");
 }
 
+// --- exit codes of the command line tool --------------------------------------------
+
+struct CliOutcome
+{
+    int exitCode;
+    std::string output;
+    int configFetches;
+};
+
+// Without a server the config cannot be fetched, so that no run can start.
+CliOutcome runTool(const FakeJs5Server *server, const std::vector<std::string> &args)
+{
+    std::vector<const char *> argv{"nxtcache-mirror"};
+    for (const std::string &arg : args)
+    {
+        argv.push_back(arg.c_str());
+    }
+    int fetches = 0;
+    const auto fetchConfig = [&](bool)
+    {
+        fetches++;
+        if (!server)
+        {
+            throw std::runtime_error("no config from the test");
+        }
+        return server->config();
+    };
+    CapturedOutput captured;
+    const int exitCode =
+        runMirrorCli(static_cast<int>(argv.size()), argv.data(), fetchConfig, {.reconnectDelayMs = 0});
+    return {exitCode, captured.text.str(), fetches};
+}
+
+bool says(const CliOutcome &outcome, const std::string &what)
+{
+    return outcome.output.find(what) != std::string::npos;
+}
+
+// The output asks for a rerun exactly when the exit code does.
+void checkExit(const CliOutcome &outcome, int expected, const std::string &what)
+{
+    check(outcome.exitCode == expected,
+          what + ": exit code " + std::to_string(outcome.exitCode) + ", expected " + std::to_string(expected));
+    if (expected == 0 || expected == 3)
+    {
+        check(says(outcome, "un the same command again") == (expected == 3),
+              what + (expected == 3 ? " asks for a rerun" : " does not ask for a rerun"));
+    }
+}
+
+CliOutcome checkTool(const Version &version, const std::vector<std::string> &args, int expected,
+                     const std::string &what)
+{
+    const FakeJs5Server server(version);
+    const CliOutcome outcome = runTool(&server, args);
+    checkExit(outcome, expected, what);
+    return outcome;
+}
+
+void exitComplete()
+{
+    const TempDir dir("exit-complete");
+    const std::vector<std::string> args{"--out", dir.path.string()};
+    checkTool(versionA(), args, 0, "a complete run");
+    checkComplete(dir.path, versionA(), "the first run");
+    checkTool(versionA(), args, 0, "the same run again");
+}
+
+void exitArchiveFails()
+{
+    const TempDir dir("exit-failed");
+    const std::vector<std::string> args{"--out", dir.path.string()};
+    Version lacking = versionA();
+    lacking.served.erase({2, 1});
+    lacking.served.erase({2, 7});
+    lacking.served.erase({5, 4});
+    for (const std::string what : {"archives that the server lacks", "the same again"})
+    {
+        const CliOutcome outcome = checkTool(lacking, args, 3, what);
+        check(says(outcome, "failed in index 2: 1,7\n") && says(outcome, "failed in index 5: 4\n"),
+              what + ": the summary names them");
+    }
+    checkTool(versionA(), args, 0, "the rerun with a healthy server");
+    checkComplete(dir.path, versionA(), "after the rerun");
+}
+
+void exitManyArchivesFail()
+{
+    const TempDir dir("exit-many");
+    Version lacking = versionBig();
+    std::string first20;
+    for (int id = 100; id < 125; id++)
+    {
+        lacking.served.erase({2, id});
+        first20 += id < 120 ? (id > 100 ? "," : "") + std::to_string(id) : "";
+    }
+    const CliOutcome outcome = checkTool(lacking, {"--out", dir.path.string()}, 3, "25 archives fail");
+    check(says(outcome, "failed in index 2: " + first20 + " and 5 more\n"), "the summary names 20 of them");
+}
+
+void exitUpdatedDuringRun()
+{
+    const TempDir dir("exit-updated");
+    const std::vector<std::string> args{"--out", dir.path.string()};
+    {
+        // Only archive 4 of index 5 changes: every table is of the master table's version.
+        const FakeJs5Server server(versionA(), updateAfter({kMaster, 5}, versionB()));
+        const CliOutcome outcome = runTool(&server, args);
+        checkExit(outcome, 3, "an archive changed during the run");
+        check(says(outcome, "changed in index 5: 4\n") && !says(outcome, "failed in index"),
+              "the summary names it, as changed only");
+    }
+    checkTool(versionB(), args, 0, "the rerun");
+    checkComplete(dir.path, versionB(), "after the rerun");
+}
+
+void exitCoveredIndexIsOther()
+{
+    const TempDir dir("exit-covered");
+    const std::vector<std::string> args{"--out", dir.path.string()};
+    {
+        const FakeJs5Server server(versionA(), updateAfter({2, 9}, versionB()));
+        const CliOutcome outcome = runTool(&server, args);
+        checkExit(outcome, 3, "index 5 ended at another version");
+        check(says(outcome, "another version than index 5."), "the summary names index 5");
+        check(says(outcome, "failed=0 changed=0"), "nothing else is wrong");
+    }
+    checkTool(versionB(), args, 0, "the rerun");
+    checkComplete(dir.path, versionB(), "after the rerun");
+}
+
+void exitLeftOutIndexIsOther()
+{
+    const TempDir dir("exit-left-out");
+    mirrorAll(versionA(), dir.path);
+    const std::vector<std::string> args{"--out", dir.path.string(), "--indices", "5"};
+    for (const std::string what : {"--indices leaves out an older index", "the same again"})
+    {
+        const CliOutcome outcome = checkTool(versionB(), args, 0, what);
+        check(says(outcome, "another version than index 2."), what + ": the output names index 2");
+    }
+    checkTool(versionB(), {"--out", dir.path.string()}, 0, "a run of every index");
+    checkComplete(dir.path, versionB(), "after a run of every index");
+}
+
+// Index 2 is older and left out, index 5 is covered and updated during the run.
+void exitBothAreOther()
+{
+    const TempDir dir("exit-both");
+    mirrorAll(makeVersion(50, {{2, {{0, {"older"}}}}, {5, {{0, {"older"}}}}}), dir.path);
+    const std::vector<std::string> args{"--out", dir.path.string(), "--indices", "5"};
+    {
+        const FakeJs5Server server(versionA(), updateAfter(kMasterFile, versionB()));
+        const CliOutcome outcome = runTool(&server, args);
+        checkExit(outcome, 3, "a covered and a left out index");
+        check(says(outcome, "another version than index 5.") && says(outcome, "another version than index 2."),
+              "each has its own message");
+    }
+    const CliOutcome outcome = checkTool(versionB(), args, 0, "the rerun");
+    check(says(outcome, "another version than index 2.") && !says(outcome, "another version than index 5."),
+          "only the index left out remains");
+}
+
+// Version A has the unused indices 0, 1, 3 and 4.
+void exitDroppedAndUnused()
+{
+    const TempDir dir("exit-dropped");
+    const std::vector<std::string> args{"--out", dir.path.string()};
+    check(says(checkTool(versionA(), args, 0, "unused indices"), "leaving out 4 indices"), "they are left out");
+    Content content = contentB();
+    content.erase(5);
+    const Version version = makeVersion(500, content);
+    for (const std::string what : {"an index dropped by the game", "the same again"})
+    {
+        check(says(checkTool(version, args, 0, what), "has no index 5."), what + ": the output names index 5");
+    }
+}
+
+void exitError()
+{
+    const TempDir dir("exit-error");
+    const std::vector<std::string> args{"--out", dir.path.string()};
+    const CliOutcome noConfig = runTool(nullptr, args);
+    checkExit(noConfig, 1, "no config");
+    check(says(noConfig, "fatal: no config from the test"), "the output says why");
+    const FakeJs5Server server(versionA(), refuseFrom(1));
+    checkExit(runTool(&server, args), 1, "a server that refuses");
+}
+
+// Runs in an empty current folder, which must stay empty.
+void checkNothingDone(const std::vector<std::string> &args, int expected, const std::string &message)
+{
+    const TempDir dir("exit-arguments");
+    const fs::path previous = fs::current_path();
+    fs::current_path(dir.path);
+    const CliOutcome outcome = runTool(nullptr, args);
+    fs::current_path(previous);
+    std::string what = "arguments:";
+    for (const std::string &arg : args)
+    {
+        what += arg.empty() ? " \"\"" : " " + arg;
+    }
+    check(outcome.exitCode == expected, what + ": exit code " + std::to_string(outcome.exitCode));
+    check(says(outcome, message), what + ": the output has \"" + message + "\"");
+    check(outcome.configFetches == 0, what + ": the config was not fetched");
+    check(fs::is_empty(dir.path), what + ": nothing was created");
+}
+
+void exitArguments()
+{
+    checkNothingDone({"--help"}, 0, "Exit codes:");
+    checkNothingDone({"--out", "new", "--help"}, 0, "Exit codes:");
+    checkNothingDone({"--out"}, 2, "Missing argument after --out");
+    checkNothingDone({"--out", "new", "--indices"}, 2, "Missing argument after --indices");
+    checkNothingDone({"--out", "new", "--indices", "2,x"}, 2, "Invalid --indices list: 2,x");
+    checkNothingDone({"--out", "new", "--unknown"}, 2, "Unknown argument: --unknown");
+}
+
+void exitNoOut()
+{
+    checkNothingDone({}, 2, "Missing --out <dir>");
+    checkNothingDone({"--indices", "2", "--beta"}, 2, "Missing --out <dir>");
+    checkNothingDone({"--out", ""}, 2, "Missing --out <dir>");
+}
+
 // --- killed runs ------------------------------------------------------------------
 
 std::string ownPath;
@@ -1461,6 +1688,17 @@ constexpr Case kCases[] = {
     {"other forms of foreign files", otherFormsOfForeignFiles},
     {"archive that names a table", archiveThatNamesATable},
     {"unrelated files in the folder", unrelatedFilesAreIgnored},
+    {"exit code: complete", exitComplete},
+    {"exit code: archives that the server lacks", exitArchiveFails},
+    {"exit code: more failures than are listed", exitManyArchivesFail},
+    {"exit code: archive changed during the run", exitUpdatedDuringRun},
+    {"exit code: covered index of another version", exitCoveredIndexIsOther},
+    {"exit code: left out index of another version", exitLeftOutIndexIsOther},
+    {"exit code: covered and left out index of another version", exitBothAreOther},
+    {"exit code: dropped and unused indices", exitDroppedAndUnused},
+    {"exit code: error", exitError},
+    {"exit code: arguments", exitArguments},
+    {"exit code: no --out", exitNoOut},
     {"killed at every write", killedAtEveryWrite},
     {"killed between two commits", killedBetweenCommits},
 };

@@ -24,18 +24,15 @@
 // before giving up on that file. Transactional: archive inserts are committed in
 // batches per index for speed and crash-safety. A folder with the game's own cache is
 // refused.
+//
+// The exit code is 3 when the run finished but the same command has to run again to
+// complete the mirror; the last lines of the output name what is missing.
 
 #include "mirror/MirrorCli.h"
-
-namespace {
-
-constexpr const char *kDefaultOutDir = "E:/Projects/RevonX3/cache";
-
-}  // namespace
 
 int main(int argc, char **argv)
 {
     const auto fetchConfig = [](bool isBeta)
     { return isBeta ? js5::fetchServerConfigBeta() : js5::fetchServerConfig(); };
-    return runMirrorCli(argc, argv, fetchConfig, {.outDir = kDefaultOutDir});
+    return runMirrorCli(argc, argv, fetchConfig);
 }
