@@ -124,6 +124,7 @@ type = "executable"
 sources = [
     "src/tests/test_mirror.cpp",
     "src/mirror/Mirror.cpp",
+    "src/mirror/MirrorCli.cpp",
 ]
 include-directories = ["src"]
 link-libraries = [
