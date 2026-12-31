@@ -208,18 +208,22 @@ NXT_API nxt_result nxt_list_archive_ids(nxt_cache *cache, int index_id,
                        it is format 5, which has no version.
      NXT_ERR_INVALID   cache or out_version is NULL, or index_id is outside 0..254
                        (255 is the master table, not an index).
-     NXT_ERR_IO        reading the table threw: it is damaged, or a live cache lost its
-                       connection.
+     NXT_ERR_IO        reading the table threw: for example, it is damaged, or a live
+                       cache lost its connection.
    Go by the return code, never by the value. On any non-OK return with a non-NULL
    out_version, *out_version is 0. The reason is in nxt_last_error().
 
-   A local cache without the live fallback makes no network request and creates no file.
-   With the fallback, a stored table is still used first; the server is asked only for an
-   index without one, and a failed fetch is NXT_ERR_NOT_FOUND. Enable the fallback BEFORE
-   this call.
+   A local cache without the live fallback makes no network request and never creates a
+   missing cache file. With the fallback, a stored table that can be read is still used
+   first; the server is asked when there is none, or when the file cannot be read (for
+   example, while the game has it locked). NXT_OK does not say which of the two answered:
+   a caller that needs the local version leaves the fallback off for that handle. A failed
+   fetch or a damaged server table is NXT_ERR_NOT_FOUND. Enable the fallback BEFORE this
+   call.
 
    The handle keeps the table, or the finding that there is none, and gives the same
-   answer from then on. Open a new handle for the current version.
+   answer from then on. That includes a table that was only locked at the first call.
+   Open a new handle for the current version.
 
    Libraries older than this call do not export it. A host that resolves exports by name
    should treat a missing one as "unavailable". */
