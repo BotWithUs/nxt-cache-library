@@ -17,6 +17,7 @@ class Js5Index
 public:
     int id;
     int version{};
+    bool hasVersion{};  // false: the table has no version (format 5) or ends inside it
     std::vector<int> archiveIds;
     std::map<int, Archive> archives;
 

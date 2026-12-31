@@ -389,6 +389,17 @@ std::vector<int> enumerateTypeIds(CacheSource &cs, const std::string &typeName,
     return ids;
 }
 
+// The version in an index's reference table. nullopt when no table could be read or it has
+// no version, which CacheSource::indexVersion's 0 cannot tell from a stored 0.
+std::optional<int> tableVersion(const Cache &c, int indexId)
+{
+    const auto versionOf = [](const auto &index)
+    {
+        return index.hasVersion ? std::optional<int>(index.version) : std::nullopt;
+    };
+    return c.local != nullptr ? versionOf(c.local->index(indexId)) : versionOf(c.live->index(indexId));
+}
+
 // Build the {archive,count,entries} JSON object for one gameval group (index-67
 // archive). Returns null json if the group's archive or single file is absent.
 // Shared by the single-group and dump-all C-ABI getters.
@@ -960,6 +971,43 @@ nxt_result nxt_list_archive_ids(nxt_cache *handle, int index_id,
     catch (const std::exception &e)
     {
         setError(std::string("list_archive_ids failed: ") + e.what());
+        return NXT_ERR_IO;
+    }
+}
+
+nxt_result nxt_index_version(nxt_cache *handle, int index_id, int32_t *out_version)
+{
+    constexpr const char *fn = "nxt_index_version";
+    constexpr int kMaxIndexId = 254;  // 255 is the master table
+    if (out_version != nullptr)
+    {
+        *out_version = 0;
+    }
+    if (!handle || !out_version)
+    {
+        setError(std::string(fn) + ": null handle or out_version");
+        return NXT_ERR_INVALID;
+    }
+    if (index_id < 0 || index_id > kMaxIndexId)
+    {
+        setError(std::string(fn) + ": index_id " + std::to_string(index_id) + " is outside 0..254");
+        return NXT_ERR_INVALID;
+    }
+    try
+    {
+        const std::optional<int> version = tableVersion(*reinterpret_cast<Cache *>(handle), index_id);
+        if (!version)
+        {
+            setError(std::string(fn) + ": index " + std::to_string(index_id) +
+                     " has no readable reference table, or one without a version");
+            return NXT_ERR_NOT_FOUND;
+        }
+        *out_version = *version;
+        return NXT_OK;
+    }
+    catch (const std::exception &e)
+    {
+        setError(std::string(fn) + ": " + e.what());
         return NXT_ERR_IO;
     }
 }

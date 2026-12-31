@@ -41,6 +41,7 @@ public:
 
     int id;
     int version{};
+    bool hasVersion{};  // false: no table was read, or it is format 5, which has no version
     std::vector<int> archiveIds;
     std::map<int, Archive> archives;
 

@@ -540,6 +540,50 @@ if(NXTCACHE_BUILD_TESTS AND NXTCACHE_BUILD_DUMPER) # build-tests-with-dumper
 	set_tests_properties(gameval_c_api PROPERTIES SKIP_RETURN_CODE 77)
 
 endif()
+# Target: nxtcache-index-version-test
+if(NXTCACHE_BUILD_TESTS) # build-tests
+	set(nxtcache-index-version-test_SOURCES
+		cmake.toml
+		"src/tests/test_index_version.cpp"
+	)
+
+	add_executable(nxtcache-index-version-test)
+
+	target_sources(nxtcache-index-version-test PRIVATE ${nxtcache-index-version-test_SOURCES})
+	source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${nxtcache-index-version-test_SOURCES})
+
+	target_compile_features(nxtcache-index-version-test PRIVATE
+		cxx_std_20
+	)
+
+	target_include_directories(nxtcache-index-version-test PRIVATE
+		src
+	)
+
+	target_link_libraries(nxtcache-index-version-test PRIVATE
+		NXTCache
+		unofficial::sqlite3::sqlite3
+		ZLIB::ZLIB
+	)
+
+	if(WIN32) # windows
+		target_link_libraries(nxtcache-index-version-test PRIVATE
+			ws2_32
+		)
+	endif()
+
+	get_directory_property(CMKR_VS_STARTUP_PROJECT DIRECTORY ${PROJECT_SOURCE_DIR} DEFINITION VS_STARTUP_PROJECT)
+	if(NOT CMKR_VS_STARTUP_PROJECT)
+		set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT nxtcache-index-version-test)
+	endif()
+
+	set(CMKR_TARGET nxtcache-index-version-test)
+	enable_testing()
+	add_test(NAME index_version_offline COMMAND nxtcache-index-version-test --offline)
+	add_test(NAME index_version COMMAND nxtcache-index-version-test)
+	set_tests_properties(index_version PROPERTIES SKIP_RETURN_CODE 77)
+
+endif()
 # Target: nxtcache-mapsquare-locs-test
 if(NXTCACHE_BUILD_TESTS) # build-tests
 	set(nxtcache-mapsquare-locs-test_SOURCES

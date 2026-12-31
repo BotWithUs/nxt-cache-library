@@ -462,6 +462,7 @@ char Index::decodeReferenceBlob(RSBuffer &buffer)
         return REFERENCE_BAD_TABLE;
     }
     version = tableVersion;
+    hasVersion = format >= 6;
     mask = tableMask;
     archiveIds = std::move(ids);
     archives = std::move(decoded);

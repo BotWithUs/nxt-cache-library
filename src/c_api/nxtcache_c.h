@@ -50,8 +50,7 @@ typedef int             nxt_result;
    damaged (it does not decompress, or its table of files or archives is wrong) is an
    error, never NXT_ERR_NOT_FOUND: that code means the cache does not hold the entry.
    Most calls return NXT_ERR_DECODE for it. The calls for raw files, archive and type
-   ids, the gameval index version, single varps, stats and ClientScripts return
-   NXT_ERR_IO.
+   ids, index versions, single varps, stats and ClientScripts return NXT_ERR_IO.
    nxt_last_error() names the index and archive. Nothing damaged is kept: once the
    cache is repaired, the same handle reads it. A call that runs out of memory may use
    the same codes, with a message about the allocation instead.
@@ -196,6 +195,39 @@ NXT_API nxt_result nxt_read_file_raw(nxt_cache *cache,
    each id encodes a square: square_x = id & 0x7F, square_y = id >> 7. */
 NXT_API nxt_result nxt_list_archive_ids(nxt_cache *cache, int index_id,
                                         int **out_ids, size_t *out_count);
+
+/* The version in an index's reference table. It identifies the index's content as the
+   server published it; a local cache may not hold every archive of that version yet.
+   Reads no archive.
+
+   Returns:
+     NXT_OK            *out_version is the version. Any value is real, 0 and negative
+                       ones included. A table that lists no archives counts too, unlike
+                       in nxt_gameval_index_version.
+     NXT_ERR_NOT_FOUND unavailable: no reference table could be read for the index, or
+                       it is format 5, which has no version.
+     NXT_ERR_INVALID   cache or out_version is NULL, or index_id is outside 0..254
+                       (255 is the master table, not an index).
+     NXT_ERR_IO        reading the table threw: for example, it is damaged, or a live
+                       cache lost its connection.
+   Go by the return code, never by the value. On any non-OK return with a non-NULL
+   out_version, *out_version is 0. The reason is in nxt_last_error().
+
+   A local cache without the live fallback makes no network request and never creates a
+   missing cache file. With the fallback, a stored table that can be read is still used
+   first; the server is asked when there is none, or when the file cannot be read (for
+   example, while the game has it locked). NXT_OK does not say which of the two answered:
+   a caller that needs the local version leaves the fallback off for that handle. A failed
+   fetch or a damaged server table is NXT_ERR_NOT_FOUND. Enable the fallback BEFORE this
+   call.
+
+   The handle keeps the table, or the finding that there is none, and gives the same
+   answer from then on. That includes a table that was only locked at the first call.
+   Open a new handle for the current version.
+
+   Libraries older than this call do not export it. A host that resolves exports by name
+   should treat a missing one as "unavailable". */
+NXT_API nxt_result nxt_index_version(nxt_cache *cache, int index_id, int32_t *out_version);
 
 /* ---- GameVals (JS5 index 67) -------------------------------------------
  *
