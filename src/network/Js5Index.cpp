@@ -34,6 +34,7 @@ void Js5Index::decodeReferenceTable(const std::vector<uint8_t> &refBytes)
                                   std::to_string(format));
     }
     version = format >= 6 ? buffer.readInt() : 0;
+    hasVersion = format >= 6 && !buffer.hasOverrun;
     int mask = buffer.readUnsignedByte();
 
     bool hasNames      = (mask & 0x1) != 0;
